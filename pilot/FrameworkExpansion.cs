@@ -101,7 +101,26 @@ namespace FrameworkExpansionPilot
         {
             return active && compatible && armed && game != null && object.ReferenceEquals(game, GameSettings.Instance)
                 && object.ReferenceEquals(game.MyCompany, company) && !game.IsNetworkMode
-                && !SINetworking.NetworkManager.IsConnected && company.WorkItems != null;
+                && !SINetworking.NetworkManager.IsConnected && company.WorkItems != null
+                && GameSettings.GameSpeed == 0f;
+        }
+
+        // The native save writer takes the write side of this lock. Never overlap a mutation with it.
+        private void RunMutation(Action action)
+        {
+            if (GameSettings.GameSpeed != 0f)
+            {
+                status = "Pause the game before starting, cancelling, or releasing an expansion.";
+                return;
+            }
+            var saveLock = GameReader.SaveLock;
+            if (saveLock == null || !saveLock.TryEnterReadLock(0))
+            {
+                status = "Save operation in progress. Try again when it finishes.";
+                return;
+            }
+            try { action(); }
+            finally { saveLock.ExitReadLock(); }
         }
 
         private void StartExpansion(GameSettings game, Company company, SoftwareFramework framework, FeatureBase feature)
@@ -254,7 +273,7 @@ namespace FrameworkExpansionPilot
         {
             GUILayout.Label("Framework Expansion | 2.0.8 experimental pilot");
             GUILayout.Label(compatible ? "Exact assembly match" : "Unsupported build: read-only");
-            GUILayout.Label("Use a disposable save. Same-tech, tool-free features only. One project per session.");
+            GUILayout.Label("Use a disposable save. Pause before changing anything. Same-tech, tool-free features only.");
             if (compatible)
                 armed = GUILayout.Toggle(armed, "I am testing on a disposable save; enable experimental actions");
             GUILayout.Label(status);
@@ -273,9 +292,9 @@ namespace FrameworkExpansionPilot
                     if (sessionTask.HasFinished && armed)
                     {
                         confirmRelease = GUILayout.Toggle(confirmRelease, "Confirm feature release to the original framework");
-                        if (confirmRelease && GUILayout.Button("Release expansion")) ReleaseExpansion(game, company);
+                        if (confirmRelease && GUILayout.Button("Release expansion")) RunMutation(() => ReleaseExpansion(game, company));
                     }
-                    if (armed && sessionTask != null && GUILayout.Button("Cancel expansion")) CancelExpansion(game, company);
+                    if (armed && sessionTask != null && GUILayout.Button("Cancel expansion")) RunMutation(() => CancelExpansion(game, company));
                     if (sessionTask != null) GUILayout.Label("Do not save/reload, leave the company, or use vanilla Finish during this pilot.");
                     return;
                 }
@@ -300,7 +319,7 @@ namespace FrameworkExpansionPilot
                     {
                         if (GUILayout.Button("Develop " + label))
                         {
-                            StartExpansion(game, company, selected, feature);
+                            RunMutation(() => StartExpansion(game, company, selected, feature));
                             break;
                         }
                     }
