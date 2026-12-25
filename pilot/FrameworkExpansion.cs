@@ -12,6 +12,7 @@ namespace FrameworkExpansionPilot
     {
         public static bool GiveMeFreedom = true;
         public override string Name { get { return "Framework Expansion"; } }
+        public override void ConstructOptionsScreen(RectTransform parent, bool inGame) { }
     }
 
     public sealed class ExpansionBehaviour : ModBehaviour
