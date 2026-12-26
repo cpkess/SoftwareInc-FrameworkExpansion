@@ -56,6 +56,8 @@ namespace FrameworkExpansionNative
         private static SoftwareFramework framework;
         private static Text heading;
         private static ScrollRect featureScroll;
+        private static ProductWindow releaseOwner;
+        private static Button releaseFallback;
         private static readonly Dictionary<uint, Toggle> Rows = new Dictionary<uint, Toggle>();
         private static readonly HashSet<uint> Selected = new HashSet<uint>();
 
@@ -78,6 +80,7 @@ namespace FrameworkExpansionNative
                     || DevTime == null || DevTime.FieldType != typeof(float))
                     throw new MissingMemberException("Native update API mismatch");
                 harmony = new Harmony(PatchId);
+                Patch(typeof(ProductWindow), "DoButtonCheck", Type.EmptyTypes, typeof(ReleaseListPatch));
                 Patch(typeof(UpdateWindow), "Show", new[] { typeof(SoftwareFramework) }, typeof(FrameworkShowPatch));
                 Patch(typeof(UpdateWindow), "Show", new[] { typeof(SoftwareProduct) }, typeof(ProductShowPatch));
                 Patch(typeof(UpdateWindow), "RefreshData", Type.EmptyTypes, typeof(RefreshPatch));
@@ -109,6 +112,7 @@ namespace FrameworkExpansionNative
         {
             Active = false;
             Clear();
+            ClearReleaseButton();
             if (harmony != null)
             {
                 harmony.UnpatchAll(PatchId);
@@ -155,6 +159,86 @@ namespace FrameworkExpansionNative
             return techs;
         }
 
+        private static void ClearReleaseButton()
+        {
+            if (releaseFallback != null)
+            {
+                releaseFallback.gameObject.SetActive(false);
+                UnityEngine.Object.Destroy(releaseFallback.gameObject);
+            }
+            releaseFallback = null;
+            releaseOwner = null;
+        }
+
+        internal static void RefreshReleaseButton(ProductWindow releases)
+        {
+            if (!Active || releases == null || !LocalGame() || releases.NotMe || releases.Mode != 2
+                || releases.ProductList == null || releases.ButtonPanel == null
+                || GameSettings.Instance.CampaignMode)
+            {
+                if (releaseFallback != null) releaseFallback.gameObject.SetActive(false);
+                return;
+            }
+            if (releaseOwner != releases) ClearReleaseButton();
+            var items = releases.ProductList.GetSelected<SoftwareFramework>();
+            if (items == null || items.Length != 1 || releases.ProductList.Selected.Count != 1 || !Owned(items[0]))
+            {
+                if (releaseFallback != null) releaseFallback.gameObject.SetActive(false);
+                return;
+            }
+
+            // Do not duplicate a native update action, even if the game has hidden it.
+            // Inspect the button's UnityEvent as well as its label for versions using a runtime listener.
+            foreach (var b in releases.ButtonPanel.GetComponentsInChildren<Button>(true))
+            {
+                if (b == null || b == releaseFallback) continue;
+                var label = b.GetComponentInChildren<Text>(true);
+                bool recognized = label != null && (string.Equals(label.text, Localization.Loc("Update"), StringComparison.OrdinalIgnoreCase)
+                    || string.Equals(label.text, "Update Framework", StringComparison.OrdinalIgnoreCase)
+                    || string.Equals(label.text, "Update", StringComparison.OrdinalIgnoreCase));
+                for (int i = 0; i < b.onClick.GetPersistentEventCount(); i++)
+                    if (b.onClick.GetPersistentTarget(i) == releases && b.onClick.GetPersistentMethodName(i) == "CreateUpdate")
+                        recognized = true;
+                if (!recognized) continue;
+                if (releaseFallback != null) releaseFallback.gameObject.SetActive(false);
+                return;
+            }
+
+            // No recognizable action in the vanilla panel. Add a normal game button in that same panel,
+            // for one owned framework in ordinary single-player mode only.
+            if (releaseFallback == null)
+            {
+                releaseFallback = WindowManager.SpawnButton();
+                if (releaseFallback == null) return;
+                releaseOwner = releases;
+                releaseFallback.name = "FrameworkExpansionUpdateAction";
+                releaseFallback.transform.SetParent(releases.ButtonPanel.transform, false);
+                releaseFallback.onClick = new Button.ButtonClickedEvent();
+                var label = releaseFallback.GetComponentInChildren<Text>(true);
+                if (label == null) { ClearReleaseButton(); return; }
+                label.text = "Update Framework";
+                releaseFallback.onClick.AddListener(() =>
+                {
+                    var chosen = releases.ProductList.GetSelected<SoftwareFramework>();
+                    if (LocalGame() && !releases.NotMe && releases.Mode == 2
+                        && chosen.Length == 1 && releases.ProductList.Selected.Count == 1 && Owned(chosen[0]))
+                        releases.CreateUpdate();
+                });
+            }
+            releaseFallback.gameObject.SetActive(true);
+        }
+
+        private static Transform FindLayoutHost(UpdateWindow w)
+        {
+            if (w.TechPanel == null || w.Window == null) return null;
+            for (var t = w.TechPanel; t != null && t != w.Window.transform; t = t.parent)
+            {
+                if (!t.IsChildOf(w.Window.transform)) break;
+                if (t.gameObject.activeInHierarchy && t.GetComponent<VerticalLayoutGroup>() != null) return t;
+            }
+            return null;
+        }
+
         internal static bool Existing(SoftwareFramework f, FeatureBase feature)
         {
             return f.Features.Keys.Any(x => x != null && x.ID == feature.ID);
@@ -184,7 +268,8 @@ namespace FrameworkExpansionNative
         {
             if (!Active || !Owned(f) || w == null || w.Framework != f || w.Window == null || !w.Window.Shown)
                 return;
-            if (w.TechPanel == null || w.TechPanel.GetComponent<VerticalLayoutGroup>() == null)
+            var host = FindLayoutHost(w);
+            if (host == null)
             {
                 Debug.LogWarning(Marker + "Native vertical update layout unavailable; no feature controls added.");
                 return;
@@ -196,7 +281,7 @@ namespace FrameworkExpansionNative
                 // Spawn the game's own styled UI components, not Unity IMGUI or an independent canvas.
                 heading = WindowManager.SpawnLabel();
                 if (heading == null) throw new InvalidOperationException("Native label unavailable");
-                heading.transform.SetParent(w.TechPanel, false);
+                heading.transform.SetParent(host, false);
                 heading.name = "FrameworkExpansionHeading";
                 heading.horizontalOverflow = HorizontalWrapMode.Wrap;
                 heading.verticalOverflow = VerticalWrapMode.Overflow;
@@ -205,7 +290,7 @@ namespace FrameworkExpansionNative
 
                 featureScroll = WindowManager.SpawnScrollView();
                 if (featureScroll == null) throw new InvalidOperationException("Native scroll view unavailable");
-                featureScroll.transform.SetParent(w.TechPanel, false);
+                featureScroll.transform.SetParent(host, false);
                 featureScroll.name = "FrameworkExpansionFeatures";
                 if (featureScroll.content == null) throw new InvalidOperationException("Native scroll content unavailable");
                 featureScroll.horizontal = false;
@@ -259,7 +344,7 @@ namespace FrameworkExpansionNative
                 }
                 Refresh(w);
                 featureScroll.verticalNormalizedPosition = 1f;
-                var rect = w.TechPanel as RectTransform;
+                var rect = host as RectTransform;
                 if (rect != null) LayoutRebuilder.MarkLayoutForRebuild(rect);
             }
             catch (Exception e)
@@ -408,6 +493,15 @@ namespace FrameworkExpansionNative
             // Registration is complete. An unrelated UI cleanup failure must not cancel real work.
             try { w.Window.Close(); }
             finally { Clear(); }
+        }
+    }
+
+    internal static class ReleaseListPatch
+    {
+        internal static void Postfix(ProductWindow __instance)
+        {
+            try { Integration.RefreshReleaseButton(__instance); }
+            catch (Exception e) { Debug.LogError(Integration.Marker + "Native release action unavailable: " + e); }
         }
     }
 
