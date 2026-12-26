@@ -14,9 +14,9 @@ Alternative: dotnet build native/FrameworkExpansion.Native.csproj -c Release -p:
 
 ## In-game workflow
 
-Your Releases > Frameworks > select one owned framework > use the existing Update action. In the normal update dialog, the mod adds a native scrollable list of missing subfeatures alongside the technology controls. Check one or more eligible features, optionally raise existing technology levels, use native team assignment and launch the update as usual. Pause before launching or finishing the first development build. Normal update work, cancellation, and Finish are used; no floating panel or separate release action.
+Your Releases > Frameworks > select one owned framework > use the existing Update action (a guarded native button is added in the release action panel if no existing action is recognized). In the normal update dialog, the mod adds a native scrollable list of missing subfeatures alongside the technology controls. Check one or more eligible features, optionally raise existing technology levels, use native team assignment and launch the update as usual. Pause before launching or finishing the first development build. Normal update work, cancellation, and Finish are used; no floating panel or separate release action.
 
-Ordinary technology-only updates and product updates are passed to the unmodified game. The new list uses WindowManager.SpawnLabel, SpawnCheckbox and SpawnScrollView; it is attached only when the expected native layout is present. If the layout is different, the mod logs a warning and leaves the vanilla UI intact. Scene layout and exact button caption are not verified.
+Ordinary technology-only updates and product updates are passed to the unmodified game. The new list uses WindowManager.SpawnLabel, SpawnCheckbox and SpawnScrollView; it is attached only when a vertical layout in the native dialog hierarchy is present. If the layout is different, the mod logs a warning and leaves the vanilla UI intact. Scene layout and exact button caption are not verified.
 
 ## First test: UI only
 
