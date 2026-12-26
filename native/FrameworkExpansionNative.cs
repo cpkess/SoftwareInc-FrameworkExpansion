@@ -55,6 +55,21 @@ namespace FrameworkExpansionNative
         private static readonly System.Runtime.CompilerServices.ConditionalWeakTable<SoftwareUpdate, uint[]> Live =
             new System.Runtime.CompilerServices.ConditionalWeakTable<SoftwareUpdate, uint[]>();
 
+        // Vanilla estimates and task details index the previous technology by
+        // specialization. Keep first-time techs outside that upgrade dictionary.
+        private static readonly System.Runtime.CompilerServices.ConditionalWeakTable<SoftwareUpdate, int[]> Years =
+            new System.Runtime.CompilerServices.ConditionalWeakTable<SoftwareUpdate, int[]>();
+
+        internal static void TrackYears(SoftwareUpdate task, int[] years) { Years.Add(task, years); }
+
+        internal static int[] GetYears(SoftwareUpdate task)
+        {
+            int[] years;
+            if (Years.TryGetValue(task, out years)) return years;
+            var saved = GameSettings.Instance.ModData?["Framework Expansion"] as WriteDictionary;
+            return saved?.Get<int[]>(Key(task) + "/years", null);
+        }
+
         private static string Key(SoftwareUpdate task)
         {
             return "v1/" + task.TargetFramework.ID + "/" + task.ID;
@@ -85,7 +100,10 @@ namespace FrameworkExpansionNative
             foreach (var task in tasks)
             {
                 uint[] ids;
-                if (Find(task, out ids)) data[Key(task)] = ids;
+                if (!Find(task, out ids)) continue;
+                data[Key(task)] = ids;
+                var years = GetYears(task);
+                if (years != null) data[Key(task) + "/years"] = years;
             }
         }
     }
@@ -106,6 +124,7 @@ namespace FrameworkExpansionNative
         private static Text heading;
         private static ScrollRect featureScroll;
         private static readonly Dictionary<uint, Toggle> Rows = new Dictionary<uint, Toggle>();
+        private static readonly List<FeatureCard> Cards = new List<FeatureCard>();
         private static readonly HashSet<uint> Selected = new HashSet<uint>();
 
         internal static void Activate()
@@ -185,6 +204,7 @@ namespace FrameworkExpansionNative
             if (sizing != null) sizing.Dispose();
             sizing = null;
             // The scroll content owns both the cards and their child toggles.
+            Cards.Clear();
             Rows.Clear();
             Selected.Clear();
             if (featureScroll != null) { featureScroll.gameObject.SetActive(false); UnityEngine.Object.Destroy(featureScroll.gameObject); }
@@ -226,21 +246,22 @@ namespace FrameworkExpansionNative
             return f.Features.Keys.Any(x => x != null && x.ID == feature.ID);
         }
 
-        internal static string Reason(SoftwareFramework f, FeatureBase feature, Dictionary<string, TechLevel> techs)
+        internal static string Reason(SoftwareFramework f, FeatureBase feature, Dictionary<string, TechLevel> techs,
+            IEnumerable<SpecFeature> selectedGroups)
         {
             if (feature == null || Existing(f, feature)) return "Already included";
             if (!object.ReferenceEquals(f.Type.GetFeature(feature.ID), feature)) return "Unknown feature";
-            if (f.Category.Hardware || feature.Level < 0 || feature.Level > 2) return "Unsupported feature type";
+            if (f.Category.Hardware || feature.Level < 0 || feature.Level > 3) return "Unsupported feature type";
             if (!feature.IsCompatible(f.Category.Name)) return "Different software category";
+            if (feature is SubFeature)
+            {
+                if (!f.Features.Keys.OfType<SpecFeature>().Concat(selectedGroups).Any(x => x.Spec == feature.Spec))
+                    return "Select the feature group first";
+            }
+            else if (!(feature is SpecFeature)) return "Unsupported feature type";
             TechLevel tech;
-            if (!techs.TryGetValue(feature.Spec, out tech) || tech == null
-                || !feature.IsUnlocked(techs, f.Category)) return "Requires newer technology";
-            // Only level 3 initializes the script table in 2.0.8. The level
-            // guard above excludes it, so GetEntryPoints is unsafe here.
-            if (!(feature is SubFeature)) return "New specializations are not supported yet";
-            var spec = f.Features.Keys.OfType<SpecFeature>().FirstOrDefault(x => x.Spec == feature.Spec);
-            if (spec == null) return "Requires existing specialization";
-            if (spec.Dependencies == null || spec.Dependencies.Length != 0) return "External tool dependencies not supported yet";
+            if (!techs.TryGetValue(feature.Spec, out tech) || tech == null ||
+                !feature.IsUnlocked(tech, f.Category)) return "Requires newer technology";
             if (feature.DevTime <= 0 || float.IsNaN(feature.DevTime) || float.IsInfinity(feature.DevTime))
                 return "Invalid development effort";
             return null;
@@ -270,24 +291,26 @@ namespace FrameworkExpansionNative
                 // Use the framework overload so selection never edits a design document.
                 card.Init(group.Key, group.Value, f.Category);
                 card.SetTechDirect(null);
-                card.MainToggle.SetIsOnNoEvents(Existing(f, group.Key));
+                Cards.Add(card);
+                Bind(w, f, group.Key, card.MainToggle);
                 SetHeight(card.gameObject, card.MainPanel.sizeDelta.y);
-                foreach (var pair in card.SubFeatures)
-                {
-                    uint id = pair.Key.ID;
-                    var row = pair.Value;
-                    row.group = null;
-                    row.onValueChanged = new Toggle.ToggleEvent();
-                    row.isOn = Existing(f, pair.Key);
-                    row.onValueChanged.AddListener(value =>
-                    {
-                        if (window != w || framework != f || !row.interactable) return;
-                        if (value) Selected.Add(id); else Selected.Remove(id);
-                        w.RefreshTooling();
-                    });
-                    Rows.Add(id, row);
-                }
+                foreach (var pair in card.SubFeatures) Bind(w, f, pair.Key, pair.Value);
             }
+        }
+
+        private static void Bind(UpdateWindow w, SoftwareFramework f, FeatureBase feature, Toggle row)
+        {
+            uint id = feature.ID;
+            row.group = null;
+            row.onValueChanged = new Toggle.ToggleEvent();
+            row.isOn = Existing(f, feature);
+            row.onValueChanged.AddListener(value =>
+            {
+                if (window != w || framework != f || !row.interactable) return;
+                if (value) Selected.Add(id); else Selected.Remove(id);
+                w.RefreshTooling();
+            });
+            Rows.Add(id, row);
         }
 
         internal static void Attach(UpdateWindow w, SoftwareFramework f)
@@ -523,24 +546,67 @@ namespace FrameworkExpansionNative
             if (missing != null) w.SpecWarning.text = Localization.Loc("MissingThing", missing);
         }
 
+        private static string GroupLimit(FeatureCard card, SoftwareFramework f)
+        {
+            var market = GameSettings.Instance.simulation;
+            var spec = card.Feature.Spec;
+            if (f.Type.OSSpecific && market.IsOSBacked(spec) &&
+                !market.GetProductsWithMock(false).Any(x => x.Type.Name == "Operating System" &&
+                    f.Type.SupportsOS(x.Category.Name) && x.TechLevels.ContainsKey(spec)))
+                return "Requires a compatible operating system";
+            string missing;
+            bool direct;
+            if (!card.CheckDeps(out missing, out direct, new Dictionary<string, SoftwareProduct>()))
+                return "Requires " + missing;
+            return null;
+        }
+
+        private static void UpdateRow(SoftwareFramework f, FeatureBase feature, FeatureTipperTarget tip, string why)
+        {
+            var row = Rows[feature.ID];
+            row.interactable = why == null;
+            if (why != null) Selected.Remove(feature.ID);
+            bool check = Existing(f, feature) || Selected.Contains(feature.ID);
+            if (row.isOn != check) row.SetIsOnNoEvents(check);
+            if (tip != null) tip.Warning = why;
+        }
+
+        private static Dictionary<string, TechLevel> AvailableTechs(SoftwareFramework f, Dictionary<string, TechLevel> changes)
+        {
+            var result = EffectiveTechs(f, changes);
+            var market = GameSettings.Instance.simulation;
+            var now = SDateTime.Now();
+            foreach (var card in Cards)
+            {
+                string spec = card.Feature.Spec;
+                List<TechLevel> levels;
+                if (!result.ContainsKey(spec) && market.TechLevels.TryGetValue(spec, out levels) && levels.Count > 0)
+                    result[spec] = market.GetLatestTech(spec, now, f.Category, f.Owner);
+            }
+            return result;
+        }
+
         internal static void Refresh(UpdateWindow w)
         {
             if (w != window || !Owned(framework) || w.Framework != framework) return;
-            var techs = EffectiveTechs(framework, Changes(w));
-            foreach (var pair in Rows)
+            var techs = AvailableTechs(framework, Changes(w));
+            var groups = new List<SpecFeature>();
+            // Resolve parents first so unchecking one also clears its children
+            // before the estimate or launch can see an orphaned selection.
+            foreach (var card in Cards)
             {
-                var row = pair.Value;
-                if (row == null) continue;
-                var feature = framework.Type.GetFeature(pair.Key);
-                string why = Reason(framework, feature, techs);
-                row.interactable = why == null;
-                if (why != null) Selected.Remove(pair.Key);
-                bool included = feature != null && Existing(framework, feature);
-                bool check = included || Selected.Contains(pair.Key);
-                if (row.isOn != check) row.SetIsOnNoEvents(check);
-                var tip = row.GetComponent<FeatureTipperTarget>();
-                if (tip != null) tip.Warning = why;
+                var group = card.Feature;
+                string why = Reason(framework, group, techs, groups) ?? GroupLimit(card, framework);
+                UpdateRow(framework, group, card.MainTipper, why);
+                if (Selected.Contains(group.ID)) groups.Add(group);
+                TechLevel tech;
+                if (!framework.TechLevels.ContainsKey(group.Spec) && techs.TryGetValue(group.Spec, out tech) && tech != null)
+                    card.Spec.text = group.Spec.LocTry() + " · " + tech.ActualYear;
             }
+            foreach (var card in Cards)
+                foreach (var pair in card.SubFeatures)
+                    UpdateRow(framework, pair.Key, pair.Value.GetComponent<FeatureTipperTarget>(),
+                        Reason(framework, pair.Key, techs, groups));
             Estimate(w, techs);
         }
 
@@ -581,9 +647,11 @@ namespace FrameworkExpansionNative
             if (company.WorkItems.OfType<SoftwareUpdate>().Any(u => !u.Done && u.TargetFramework == f))
                 throw new InvalidOperationException("A framework update is already in progress.");
             var changes = Changes(w);
-            var techs = EffectiveTechs(f, changes);
+            var techs = AvailableTechs(f, changes);
             var additions = Selected.Select(id => f.Type.GetFeature(id)).ToArray();
-            if (additions.Length == 0 || additions.Any(x => Reason(f, x, techs) != null))
+            var groups = additions.OfType<SpecFeature>().ToArray();
+            if (additions.Length == 0 || additions.Any(x => Reason(f, x, techs, groups) != null) ||
+                Cards.Any(card => Selected.Contains(card.Feature.ID) && GroupLimit(card, f) != null))
                 throw new InvalidOperationException("A selected feature is no longer eligible.");
             var teams = ((HashSet<string>)DevTeams.GetValue(w)).Where(GameSettings.HasTeam).Distinct().ToList();
             if (teams.Count == 0) throw new InvalidOperationException("Select at least one development team.");
@@ -620,6 +688,11 @@ namespace FrameworkExpansionNative
                 task.HasFinishedArt = art == 0;
                 task.HasFinished = false;
                 Pending.Track(task, additions.Select(x => x.ID).ToArray());
+                Pending.TrackYears(task, additions.Select(x => techs[x.Spec].Year).ToArray());
+                // The native constructor runs start scripts only for upgrade work.
+                foreach (var sub in additions.OfType<SubFeature>().Where(x => x.Level == 3))
+                    sub.RunScript(ScriptSystem.EntryPoint.WorkItemChange,
+                        ScriptSystem.DevScope.GetTempScope(task, false, false), null);
                 task.AddDevTeams(teams);
                 lock (company.WorkItems)
                 {
@@ -708,6 +781,7 @@ namespace FrameworkExpansionNative
             internal SDateTime? PreviousDate;
             internal SDateTime? FeatureDate;
             internal bool Published;
+            internal Dictionary<string, TechLevel> OriginalChanges;
         }
 
         internal static Dictionary<FeatureBase, double> Prepare(SoftwareFramework f, uint[] intended,
@@ -734,6 +808,26 @@ namespace FrameworkExpansionNative
             return merged;
         }
 
+        internal static Dictionary<string, TechLevel> FinishChanges(SoftwareFramework f,
+            Dictionary<string, TechLevel> upgrades, FeatureBase[] intended, int[] years,
+            Func<string, int, TechLevel> resolve)
+        {
+            var changes = new Dictionary<string, TechLevel>(upgrades);
+            for (int i = 0; i < intended.Length; i++)
+            {
+                var feature = intended[i];
+                if (feature == null) throw new InvalidOperationException("Unknown saved feature.");
+                if (!(feature is SpecFeature) || f.TechLevels.ContainsKey(feature.Spec)) continue;
+                if (years == null || years.Length != intended.Length)
+                    throw new InvalidOperationException("Missing saved technology for " + feature.Spec);
+                var tech = resolve(feature.Spec, years[i]);
+                if (tech == null || tech.Spec != feature.Spec || tech.Year != years[i])
+                    throw new InvalidOperationException("Technology unavailable for " + feature.Spec);
+                changes.Add(feature.Spec, tech);
+            }
+            return changes;
+        }
+
         internal static bool Prefix(SoftwareUpdate __instance, out State __state)
         {
             __state = null;
@@ -750,14 +844,20 @@ namespace FrameworkExpansionNative
                     throw new InvalidOperationException("Complete employee development before finishing this expansion.");
                 if (!Integration.EnterSaveGuard(out state.LockAcquired))
                     throw new InvalidOperationException("A save is in progress.");
-                var changes = __instance.TechLevels ?? new Dictionary<string, TechLevel>();
+                var features = intended.Select(id => f.Type.GetFeature(id)).ToArray();
+                var groups = features.OfType<SpecFeature>().ToArray();
+                state.OriginalChanges = __instance.TechLevels;
+                var changes = FinishChanges(f, __instance.TechLevels ?? new Dictionary<string, TechLevel>(),
+                    features, Pending.GetYears(__instance), GameSettings.Instance.simulation.GetTechLevel);
                 var techs = Integration.EffectiveTechs(f, changes);
-                state.Merged = Prepare(f, intended, __instance.Features, feature => Integration.Reason(f, feature, techs));
+                state.Merged = Prepare(f, intended, __instance.Features, feature => Integration.Reason(f, feature, techs, groups));
                 state.PreviousTechs = new Dictionary<string, TechLevel>(f.TechLevels);
                 state.PreviousDate = f.LastUpdate;
                 state.PreviousUpdates = f.Updated;
                 if (changes.Count == 0) state.FeatureDate = SDateTime.Now();
                 state.Framework = f;
+                // ActualFinish applies the combined changes through SoftwareFramework.Update.
+                __instance.TechLevels = changes;
                 return true;
             }
             catch (Exception e) { Integration.Message(null, e.Message); return false; }
@@ -774,7 +874,7 @@ namespace FrameworkExpansionNative
             Debug.Log(Integration.Marker + "Completed native framework update " + __state.Framework.ID);
         }
 
-        internal static Exception Finalizer(Exception __exception, State __state)
+        internal static Exception Finalizer(Exception __exception, State __state, SoftwareUpdate __instance)
         {
             if (__state == null) return __exception;
             try
@@ -784,6 +884,7 @@ namespace FrameworkExpansionNative
                 var f = __state.Framework;
                 if (f != null && !__state.Published)
                 {
+                    __instance.TechLevels = __state.OriginalChanges;
                     f.TechLevels = __state.PreviousTechs;
                     f.Updated = __state.PreviousUpdates;
                     f.LastUpdate = __state.PreviousDate;

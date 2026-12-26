@@ -8,13 +8,13 @@ The mod checks the module ID and hook signatures before use.
 
 ## Save and completion
 
-The earlier audit incorrectly inferred single-player data loss from WorkItem.ReadData. Its caller is NetworkMessaging. Single-player saves use AltSerialize and native feature references are reconciled by SoftwareWorkItem.FixReferences. Framework Expansion stores a versioned list of intended feature IDs in the game's ModData under the framework and work item IDs. Native progress remains on the SoftwareUpdate. Finished and cancelled work is excluded when saving. Task names play no role.
+The earlier audit incorrectly inferred single-player data loss from WorkItem.ReadData. Its caller is NetworkMessaging. Single-player saves use AltSerialize and native feature references are reconciled by SoftwareWorkItem.FixReferences. Framework Expansion stores a versioned list of intended feature IDs in the game's ModData under the framework and work item IDs. New projects also store the technology year for each selected ID. The native upgrade estimate and project details assume a previous technology exists, so new technology keys join the upgrade dictionary only at Finish. Native progress remains on the SoftwareUpdate. Finished and cancelled work is excluded when saving. Task names play no role.
 
 Finish validates the intended IDs and completed progress before native ActualFinish. Coverage is prepared separately and published after native cleanup reports Done. A finalizer restores technology, date and update count if publication fails. It cannot undo arbitrary game or third-party cleanup side effects.
 
 ## Validation
 
-The Release build used the supplied game libraries. Standalone model checks passed. The verification executable exercises the native serializer with isolated objects, hook discovery, pending record matching, missing and incomplete work, mixed updates, duplicate completion and repeat expansions. The merge tests supply an eligibility callback and do not exercise live game rules.
+The Release build used the supplied game libraries. Standalone model checks passed. The verification executable exercises the native serializer with isolated objects, hook discovery, pending record matching, missing and incomplete work, mixed updates, duplicate completion and repeat expansions. Group tests use the real feature unlock predicate, technology lookup and SoftwareFramework.ActuallyUpdate with isolated data. Live market checks, script execution and Unity interaction require the game.
 
 No game runtime or Steam drive is mounted in the cloud instance. Validate the following on a disposable Windows save before public release.
 

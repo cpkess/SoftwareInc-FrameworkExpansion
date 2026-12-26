@@ -40,6 +40,7 @@ Set(task,"ID",78u);
 Set(task,"TargetFramework",framework);
 var pending = Mod("Pending");
 pending.GetMethod("Track",methods).Invoke(null,new object[]{task,new uint[]{5,9}});
+pending.GetMethod("TrackYears",methods).Invoke(null,new object[]{task,new int[]{90,97}});
 var tasks = Array.CreateInstance(taskType,1);
 tasks.SetValue(task,0);
 object Save() {
@@ -56,6 +57,8 @@ var serializer = Game("AltSerialize.Serializer");
 var bytes = serializer.GetMethod("Serialize",new[]{typeof(object),typeof(bool)}).Invoke(null,new[]{record,false});
 var restored = serializer.GetMethod("Deserialize",new[]{typeof(byte[]),typeof(int)}).Invoke(null,new[]{bytes,-1});
 Check(((uint[])Read(restored)).SequenceEqual(new uint[]{5,9}),"native save serializer round trip");
+var savedYears = (int[])Game("WriteDictionary").GetProperty("Item").GetValue(restored,new object[]{"v1/12/78/years"});
+Check(savedYears.SequenceEqual(new[]{90,97}),"per-feature technology years survive native serialization");
 var progressType = Game("SoftwareWorkItem+FeatureProgress");
 var progress = RuntimeHelpers.GetUninitializedObject(progressType);
 var feature = RuntimeHelpers.GetUninitializedObject(Game("SubFeature"));
@@ -130,7 +133,7 @@ Set(framework,"Updated",3);
 var techs = Activator.CreateInstance(Game("SoftwareFramework").GetField("TechLevels").FieldType);
 Set(state,"PreviousTechs",techs);
 var failure = new Exception("Simulated native cleanup failure");
-var propagated = Mod("FinishPatch").GetMethod("Finalizer",methods).Invoke(null,new object[]{failure,state});
+var propagated = Mod("FinishPatch").GetMethod("Finalizer",methods).Invoke(null,new object[]{failure,state,task});
 Check(ReferenceEquals(failure,propagated) && (int)Field(framework,"Updated")==2 && ReferenceEquals(techs,Field(framework,"TechLevels")),"restore technology state on failed Finish");
 
 // The game only creates the script dictionary for level 3. Exercise the
@@ -154,13 +157,11 @@ Set(tech,"Year",100);
 ((System.Collections.IDictionary)techs).Add("System",tech);
 string Reason(int level) {
     Set(candidate,"_level",level);
-    return (string)Mod("Integration").GetMethod("Reason",methods).Invoke(null,new[]{framework,candidate,techs});
+    return (string)Mod("Integration").GetMethod("Reason",methods).Invoke(null,new[]{framework,candidate,techs,Array.CreateInstance(Game("SpecFeature"),0)});
 }
 Check(Reason(1)==null,"level 1 feature without scripts is eligible");
 Check(Reason(2)==null,"level 2 feature without scripts is eligible");
-Check(Reason(3)!=null,"level 3 remains excluded");
-Set(spec,"Dependencies",new[]{"Tool"});
-Check(Reason(2)=="External tool dependencies not supported yet","tool restriction still applies");
+Check(Reason(3)==null,"native three-star subfeature eligible");
 
 // Interleave catalog entries and include a restricted feature and an
 // already covered one to exercise the same groups sent to FeatureCard.
@@ -184,7 +185,7 @@ object Property(object obj,string name) => obj.GetType().GetProperty(name).GetVa
 object[] Children(int index) => ((Array)Property(groups[index],"Value")).Cast<object>().ToArray();
 Check(groups.Length==2 && Property(groups[0],"Key")==secondSpec && Property(groups[1],"Key")==spec,
     "native category order");
-Check(Children(0).SequenceEqual(new[]{audio}),"show locked level 3 under its category");
+Check(Children(0).SequenceEqual(new[]{audio}),"show level 3 under its category");
 Check(Children(1).SequenceEqual(new[]{candidate,original}),"retain owned features and filter incompatible rows");
 float Size(string method,params object[] values) => (float)integration.GetMethod(method,methods).Invoke(null,values);
 Check(Size("WindowHeight",650f,400f,800f)==650f && Size("WindowHeight",650f,510f,800f)==650f,
@@ -193,3 +194,77 @@ Check(Size("WindowHeight",900f,400f,800f)==800f && Size("WindowHeight",240f,400f
     "respect screen height and minimum dialog size");
 Check(Size("ListHeight",650f,350f)==300f && Size("ListHeight",750f,350f)==400f &&
     Size("ListHeight",750f,434f)==316f,"resize card viewport and reserve estimate space");
+
+// A framework that predates two specializations can gain both in one project.
+Set(secondSpec,"ID",59u);
+Set(audio,"DevTime",1f);
+var graphics = Activator.CreateInstance(Game("SpecFeature"),"3D","Test");
+Set(graphics,"ID",58u);
+Set(graphics,"Unlock",1990);
+var lighting = Feature(57);
+Set(lighting,"Spec","3D");
+Set(lighting,"DevTime",1f);
+Set(lighting,"Unlock",1990);
+Set(lighting,"_level",2);
+catalog.Add("3D",graphics);
+catalog.Add("Lighting",lighting);
+Set(type,"_featCache",null);
+var market = RuntimeHelpers.GetUninitializedObject(Game("MarketSimulation"));
+var levels = (System.Collections.IDictionary)Activator.CreateInstance(Game("MarketSimulation").GetField("TechLevels").FieldType);
+Set(market,"TechLevels",levels);
+object Level(string key,int year) {
+    var level = RuntimeHelpers.GetUninitializedObject(Game("TechLevel"));
+    Set(level,"Spec",key);
+    Set(level,"Year",year);
+    if (!levels.Contains(key)) levels.Add(key,Activator.CreateInstance(levels.GetType().GetGenericArguments()[1]));
+    ((System.Collections.IList)levels[key]).Add(level);
+    return level;
+}
+var before = Level("3D",89);
+var unlocked = Level("3D",90);
+var future = Level("3D",102);
+var sound = Level("Audio",97);
+var proposed = (System.Collections.IDictionary)Activator.CreateInstance(techs.GetType());
+proposed.Add("3D",before);
+proposed.Add("Audio",sound);
+Array Typed(string name,params object[] items) {
+    var arr = Array.CreateInstance(Game(name),items.Length);
+    for(int i=0;i<items.Length;i++) arr.SetValue(items[i],i);
+    return arr;
+}
+string Eligibility(object item,params object[] parents) =>
+    (string)integration.GetMethod("Reason",methods).Invoke(null,new object[]{framework,item,proposed,Typed("SpecFeature",parents)});
+Check(Eligibility(graphics)!=null,"3D unavailable before unlock year");
+proposed["3D"]=unlocked;
+Check(Eligibility(graphics)==null && Eligibility(secondSpec)==null,"two newly available group headers");
+Check(Eligibility(lighting)!=null && Eligibility(lighting,secondSpec)!=null,"missing or wrong parent blocks selection");
+Check(Eligibility(lighting,graphics)==null && Eligibility(audio,secondSpec)==null,"select children in the same update as their parents");
+var finishChanges = Mod("FinishPatch").GetMethod("FinishChanges",methods);
+var resolve = Game("MarketSimulation").GetMethod("GetTechLevel",new[]{typeof(string),typeof(int)})
+    .CreateDelegate(finishChanges.GetParameters()[4].ParameterType,market);
+var upgrades = (System.Collections.IDictionary)Activator.CreateInstance(techs.GetType());
+upgrades.Add("System",Level("System",110));
+System.Collections.IDictionary FinishTech(Array items,int[] years) =>
+    (System.Collections.IDictionary)finishChanges.Invoke(null,new object[]{framework,upgrades,items,years,resolve});
+var both = Typed("FeatureBase",graphics,secondSpec,lighting,audio);
+var combined = FinishTech(both,new[]{savedYears[0],savedYears[1],90,97});
+Check(combined.Count==3 && combined["3D"]==unlocked && combined["Audio"]==sound && combined["System"]==upgrades["System"],
+    "finish uses saved levels alongside an upgrade even after newer technology appears");
+Check(upgrades.Count==1 && ((System.Collections.IDictionary)techs).Count==1,"no early mutation of task or framework technology");
+Check(FinishTech(Typed("FeatureBase",candidate),null).Count==1,"legacy work without technology records");
+foreach(var missing in new[]{null,new int[]{99,97,99,97}}) {
+    try { FinishTech(both,missing); throw new Exception("Accepted missing technology"); }
+    catch(TargetInvocationException ex) when(ex.InnerException is InvalidOperationException) {
+        Check(true,missing==null?"reject missing saved years":"reject unavailable saved technology");
+    }
+}
+var groupWork = Typed("SoftwareWorkItem+FeatureProgress",Finished(lighting),Finished(secondSpec),Finished(audio),Finished(graphics));
+var result = (System.Collections.IDictionary)prepare.Invoke(null,new object[]{framework,new uint[]{58,59,57,55},groupWork,
+    new Func<object,string>(item=>Eligibility(item,graphics,secondSpec))});
+Check(result.Count==merged.Count+4 && result.Contains(graphics) && result.Contains(lighting) && result.Contains(secondSpec) && result.Contains(audio),
+    "complete two groups with their children in any work order");
+var date = Activator.CreateInstance(Game("SDateTime"));
+Game("SoftwareFramework").GetMethod("ActuallyUpdate").Invoke(framework,new object[]{combined,date});
+var completedTech = (System.Collections.IDictionary)Field(framework,"TechLevels");
+Check(completedTech["3D"]==unlocked && completedTech["Audio"]==sound && completedTech["System"]==upgrades["System"]
+    && (uint)Field(framework,"ID")==12u, "native framework update installs new tech keys and preserves identity");
