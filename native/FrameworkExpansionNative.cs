@@ -37,8 +37,56 @@ namespace FrameworkExpansionNative
 
     public sealed class ExpansionBehaviour : ModBehaviour
     {
+        public override void Serialize(WriteDictionary data, GameReader.LoadMode mode)
+        {
+            if (Integration.Active && mode != GameReader.LoadMode.Building && Integration.LocalGame())
+                Pending.Save(data, GameSettings.Instance.MyCompany.WorkItems.OfType<SoftwareUpdate>());
+        }
+
         public override void OnActivate() { Integration.Activate(); }
         public override void OnDeactivate() { Integration.Deactivate(); }
+    }
+
+    // Native serialization retains FeatureProgress. Keep only expansion intent here.
+    // A weak key covers newly launched tasks. Loaded records belong to this save only.
+    internal static class Pending
+    {
+        private static readonly System.Runtime.CompilerServices.ConditionalWeakTable<SoftwareUpdate, uint[]> Live =
+            new System.Runtime.CompilerServices.ConditionalWeakTable<SoftwareUpdate, uint[]>();
+
+        private static string Key(SoftwareUpdate task)
+        {
+            return "v1/" + task.TargetFramework.ID + "/" + task.ID;
+        }
+
+        internal static void Track(SoftwareUpdate task, uint[] ids) { Live.Add(task, ids); }
+
+        internal static bool Find(SoftwareUpdate task, out uint[] ids)
+        {
+            ids = null;
+            if (task.TargetFramework == null || task.Done || task.NetworkDeal != null || task.AutoDev) return false;
+            if (Live.TryGetValue(task, out ids)) return true;
+            var settings = GameSettings.Instance;
+            var saved = settings == null ? null : settings.ModData?["Framework Expansion"] as WriteDictionary;
+            return Restore(task, saved, out ids);
+        }
+
+        internal static bool Restore(SoftwareUpdate task, WriteDictionary saved, out uint[] ids)
+        {
+            ids = null;
+            return saved != null && saved.Get("version", 0) == 1 && saved.TryGet(Key(task), out ids) && ids != null;
+        }
+
+        internal static void Save(WriteDictionary data, IEnumerable<SoftwareUpdate> tasks)
+        {
+            // Emit an empty versioned record too, replacing stale data after cancellation.
+            data["version"] = 1;
+            foreach (var task in tasks)
+            {
+                uint[] ids;
+                if (Find(task, out ids)) data[Key(task)] = ids;
+            }
+        }
     }
 
     // This implementation is deliberately restricted to the inspected Windows 2.0.8 assembly.
@@ -56,8 +104,6 @@ namespace FrameworkExpansionNative
         private static SoftwareFramework framework;
         private static Text heading;
         private static ScrollRect featureScroll;
-        private static ProductWindow releaseOwner;
-        private static Button releaseFallback;
         private static readonly Dictionary<uint, Toggle> Rows = new Dictionary<uint, Toggle>();
         private static readonly HashSet<uint> Selected = new HashSet<uint>();
 
@@ -80,7 +126,7 @@ namespace FrameworkExpansionNative
                     || DevTime == null || DevTime.FieldType != typeof(float))
                     throw new MissingMemberException("Native update API mismatch");
                 harmony = new Harmony(PatchId);
-                Patch(typeof(ProductWindow), "DoButtonCheck", Type.EmptyTypes, typeof(ReleaseListPatch));
+                Patch(typeof(UpdateWindow), "RefreshTooling", Type.EmptyTypes, typeof(ResizePatch));
                 Patch(typeof(UpdateWindow), "Show", new[] { typeof(SoftwareFramework) }, typeof(FrameworkShowPatch));
                 Patch(typeof(UpdateWindow), "Show", new[] { typeof(SoftwareProduct) }, typeof(ProductShowPatch));
                 Patch(typeof(UpdateWindow), "RefreshData", Type.EmptyTypes, typeof(RefreshPatch));
@@ -112,7 +158,7 @@ namespace FrameworkExpansionNative
         {
             Active = false;
             Clear();
-            ClearReleaseButton();
+
             if (harmony != null)
             {
                 harmony.UnpatchAll(PatchId);
@@ -159,82 +205,16 @@ namespace FrameworkExpansionNative
             return techs;
         }
 
-        private static void ClearReleaseButton()
-        {
-            if (releaseFallback != null)
-            {
-                releaseFallback.gameObject.SetActive(false);
-                UnityEngine.Object.Destroy(releaseFallback.gameObject);
-            }
-            releaseFallback = null;
-            releaseOwner = null;
-        }
-
-        internal static void RefreshReleaseButton(ProductWindow releases)
-        {
-            if (!Active || releases == null || !LocalGame() || releases.NotMe || releases.Mode != 2
-                || releases.ProductList == null || releases.ButtonPanel == null
-                || GameSettings.Instance.CampaignMode)
-            {
-                if (releaseFallback != null) releaseFallback.gameObject.SetActive(false);
-                return;
-            }
-            if (releaseOwner != releases) ClearReleaseButton();
-            var items = releases.ProductList.GetSelected<SoftwareFramework>();
-            if (items == null || items.Length != 1 || releases.ProductList.Selected.Count != 1 || !Owned(items[0]))
-            {
-                if (releaseFallback != null) releaseFallback.gameObject.SetActive(false);
-                return;
-            }
-
-            // Do not duplicate a native update action, even if the game has hidden it.
-            // Inspect the button's UnityEvent as well as its label for versions using a runtime listener.
-            foreach (var b in releases.ButtonPanel.GetComponentsInChildren<Button>(true))
-            {
-                if (b == null || b == releaseFallback) continue;
-                var label = b.GetComponentInChildren<Text>(true);
-                bool recognized = label != null && (string.Equals(label.text, Localization.Loc("Update"), StringComparison.OrdinalIgnoreCase)
-                    || string.Equals(label.text, "Update Framework", StringComparison.OrdinalIgnoreCase)
-                    || string.Equals(label.text, "Update", StringComparison.OrdinalIgnoreCase));
-                for (int i = 0; i < b.onClick.GetPersistentEventCount(); i++)
-                    if (b.onClick.GetPersistentTarget(i) == releases && b.onClick.GetPersistentMethodName(i) == "CreateUpdate")
-                        recognized = true;
-                if (!recognized) continue;
-                if (releaseFallback != null) releaseFallback.gameObject.SetActive(false);
-                return;
-            }
-
-            // No recognizable action in the vanilla panel. Add a normal game button in that same panel,
-            // for one owned framework in ordinary single-player mode only.
-            if (releaseFallback == null)
-            {
-                releaseFallback = WindowManager.SpawnButton();
-                if (releaseFallback == null) return;
-                releaseOwner = releases;
-                releaseFallback.name = "FrameworkExpansionUpdateAction";
-                releaseFallback.transform.SetParent(releases.ButtonPanel.transform, false);
-                releaseFallback.onClick = new Button.ButtonClickedEvent();
-                var label = releaseFallback.GetComponentInChildren<Text>(true);
-                if (label == null) { ClearReleaseButton(); return; }
-                label.text = "Update Framework";
-                releaseFallback.onClick.AddListener(() =>
-                {
-                    var chosen = releases.ProductList.GetSelected<SoftwareFramework>();
-                    if (LocalGame() && !releases.NotMe && releases.Mode == 2
-                        && chosen.Length == 1 && releases.ProductList.Selected.Count == 1 && Owned(chosen[0]))
-                        releases.CreateUpdate();
-                });
-            }
-            releaseFallback.gameObject.SetActive(true);
-        }
-
         private static Transform FindLayoutHost(UpdateWindow w)
         {
             if (w.TechPanel == null || w.Window == null) return null;
             for (var t = w.TechPanel; t != null && t != w.Window.transform; t = t.parent)
             {
                 if (!t.IsChildOf(w.Window.transform)) break;
-                if (t.gameObject.activeInHierarchy && t.GetComponent<VerticalLayoutGroup>() != null) return t;
+                if (!t.gameObject.activeInHierarchy) continue;
+                var columns = t.GetComponent<FlexibleColumnLayout>();
+                if (t.GetComponent<VerticalLayoutGroup>() != null ||
+                    (columns != null && columns.Columns == 1 && columns.ViewTransform == null)) return t;
             }
             return null;
         }
@@ -316,7 +296,7 @@ namespace FrameworkExpansionNative
                 content.sizeDelta = Vector2.zero;
                 featureScroll.gameObject.SetActive(true);
                 foreach (var feature in f.Type.Features.Values.Where(x => x != null && x is SubFeature
-                    && !Existing(f, x) && x.IsCompatible(f.Category.Name)).OrderBy(x => x.Spec).ThenBy(x => x.Level).ThenBy(x => x.Name))
+                    && x.IsCompatible(f.Category.Name)).OrderBy(x => x.Spec).ThenBy(x => x.Level).ThenBy(x => x.Name))
                 {
                     if (Rows.ContainsKey(feature.ID)) continue;
                     var row = WindowManager.SpawnCheckbox();
@@ -337,12 +317,12 @@ namespace FrameworkExpansionNative
                     row.onValueChanged.AddListener(value =>
                     {
                         if (value) Selected.Add(id); else Selected.Remove(id);
-                        UpdateHeading();
+                        if (window == w) w.RefreshTooling();
                     });
                     Rows.Add(id, row);
                     row.gameObject.SetActive(true);
                 }
-                Refresh(w);
+                w.RefreshTooling();
                 featureScroll.verticalNormalizedPosition = 1f;
                 var rect = host as RectTransform;
                 if (rect != null) LayoutRebuilder.MarkLayoutForRebuild(rect);
@@ -364,10 +344,41 @@ namespace FrameworkExpansionNative
             if (rect != null) rect.SetSizeWithCurrentAnchors(RectTransform.Axis.Vertical, height);
         }
 
-        private static void UpdateHeading()
+        // Vanilla recomputes the entire window height whenever teams or techs change.
+        internal static void Resize(UpdateWindow w)
         {
-            if (heading != null)
-                heading.text = "Add features (" + Selected.Count + " selected) — additional development; standard estimate excludes additions";
+            if (w != window || heading == null || featureScroll == null || w.Framework != framework) return;
+            var rect = w.Window.rectTransform;
+            rect.sizeDelta += new Vector2(0, 232);
+        }
+
+        private static void Estimate(UpdateWindow w, Dictionary<string, TechLevel> techs)
+        {
+            if (heading == null) return;
+            heading.text = "Add features (" + Selected.Count + " selected)";
+            if (Selected.Count == 0) return;
+            var f = framework;
+            var changes = Changes(w);
+            var upgrades = f.Features.Keys.Where(x => changes.ContainsKey(x.Spec)).ToList();
+            var work = SoftwareWorkItem.GenerateProgress(f.Type, f.Category, f.Owner, upgrades,
+                changes, null, null, false, null, f.TechLevels, null, f.Updated);
+            var additions = Selected.Select(id => f.Type.GetFeature(id)).ToArray();
+            float effort = (float)work.Sum(x => x.DevTime) +
+                additions.Sum(x => x.GetDevTime(f.Category, f.Owner, techs, null, null, true));
+            effort *= 1f - SoftwareType.DesignRatio;
+            int units = Math.Max(1, (int)Mathf.Round(effort));
+            var teams = ((HashSet<string>)DevTeams.GetValue(w)).Select(GameSettings.GetTeam).Where(t => t != null).ToList();
+            int workers = teams.Sum(t => t.GetEmployeesDirect().Count(a =>
+                a.employee.IsRole(Employee.RoleBit.Programmer | Employee.RoleBit.Artist)));
+            int optimal = GameData.GetOptimalEmployees(units);
+            float months = GameData.ProjectDevTimeGeneric(workers > 0 ? workers : optimal, units);
+            string eta = DesignDocumentWindow.GetTimeString(months, effort, 1f);
+            w.Data.gameObject.SetActive(true);
+            w.Data.SetData(new[] { Localization.Loc("ETA"), "Recommended staff" },
+                new[] { eta, optimal.ToString() });
+            string missing = DesignDocumentWindow.CheckCompetency(upgrades.Concat(additions).ToArray(), null, teams);
+            w.SpecWarning.gameObject.SetActive(missing != null);
+            if (missing != null) w.SpecWarning.text = Localization.Loc("MissingThing", missing);
         }
 
         internal static void Refresh(UpdateWindow w)
@@ -381,12 +392,19 @@ namespace FrameworkExpansionNative
                 var feature = framework.Type.GetFeature(pair.Key);
                 string why = Reason(framework, feature, techs);
                 row.interactable = why == null;
-                if (why != null && row.isOn) row.isOn = false;
+                if (why != null && row.isOn)
+                {
+                    Selected.Remove(pair.Key);
+                    var listeners = row.onValueChanged;
+                    row.onValueChanged = new Toggle.ToggleEvent();
+                    try { row.isOn = false; }
+                    finally { row.onValueChanged = listeners; }
+                }
                 var label = row.GetComponentInChildren<Text>(true);
                 if (label != null && feature != null)
                     label.text = feature.GetLocalizedName() + (why == null ? "" : " (" + why + ")");
             }
-            UpdateHeading();
+            Estimate(w, techs);
         }
 
         internal static bool HasSelection(UpdateWindow w)
@@ -421,8 +439,6 @@ namespace FrameworkExpansionNative
             var f = framework;
             if (!Owned(f) || w.Framework != f || !w.Window.Shown)
                 throw new InvalidOperationException("Framework selection is no longer valid.");
-            if (GameSettings.GameSpeed != 0f)
-                throw new InvalidOperationException("Pause the game before creating this update.");
             var company = GameSettings.Instance.MyCompany;
             if (company.WorkItems == null) throw new InvalidOperationException("Company work list unavailable.");
             if (company.WorkItems.OfType<SoftwareUpdate>().Any(u => !u.Done && u.TargetFramework == f))
@@ -435,7 +451,7 @@ namespace FrameworkExpansionNative
             var teams = ((HashSet<string>)DevTeams.GetValue(w)).Where(GameSettings.HasTeam).Distinct().ToList();
             if (teams.Count == 0) throw new InvalidOperationException("Select at least one development team.");
             if (w.Tools != null && w.Tools.Any(x => x.Value == null)) throw new InvalidOperationException("Required tools are missing.");
-            string server = w.SCM.Selected > 1 && w.SCM.GetSelected<ServerGroup>() != null
+            string server = w.SCM.Selected > 0 && w.SCM.GetSelected<ServerGroup>() != null
                 ? w.SCM.GetSelected<ServerGroup>().Name : null;
             var progress = additions.Select(x =>
             {
@@ -466,8 +482,7 @@ namespace FrameworkExpansionNative
                 task.HasFinishedCode = code == 0;
                 task.HasFinishedArt = art == 0;
                 task.HasFinished = false;
-                // The name and feature records belong to the native work item. Save/reload still needs validation.
-                task.Name = Marker + f.Name;
+                Pending.Track(task, additions.Select(x => x.ID).ToArray());
                 task.AddDevTeams(teams);
                 lock (company.WorkItems)
                 {
@@ -496,12 +511,11 @@ namespace FrameworkExpansionNative
         }
     }
 
-    internal static class ReleaseListPatch
+    internal static class ResizePatch
     {
-        internal static void Postfix(ProductWindow __instance)
+        internal static void Postfix(UpdateWindow __instance)
         {
-            try { Integration.RefreshReleaseButton(__instance); }
-            catch (Exception e) { Debug.LogError(Integration.Marker + "Native release action unavailable: " + e); }
+            Integration.Resize(__instance);
         }
     }
 
@@ -552,16 +566,43 @@ namespace FrameworkExpansionNative
             internal SoftwareFramework Framework;
             internal Dictionary<FeatureBase, double> Merged;
             internal bool LockAcquired;
-            internal bool FeatureOnly;
+            internal Dictionary<string, TechLevel> PreviousTechs;
+            internal int PreviousUpdates;
+            internal SDateTime? PreviousDate;
+            internal SDateTime? FeatureDate;
+            internal bool Published;
+        }
+
+        internal static Dictionary<FeatureBase, double> Prepare(SoftwareFramework f, uint[] intended,
+            SoftwareWorkItem.FeatureProgress[] work, Func<FeatureBase, string> validate)
+        {
+            var merged = new Dictionary<FeatureBase, double>(f.Features);
+            var remaining = new HashSet<uint>(intended);
+            if (remaining.Count == 0 || remaining.Count != intended.Length)
+                throw new InvalidOperationException("Invalid expansion record.");
+            foreach (var p in work)
+            {
+                if (p == null || p.Feature == null) throw new InvalidOperationException("Missing feature work record.");
+                if (Integration.Existing(f, p.Feature)) continue;
+                if (!remaining.Remove(p.Feature.ID))
+                    throw new InvalidOperationException("Unexpected expansion work record.");
+                var why = validate(p.Feature);
+                double coverage = p.GetOverallProgress();
+                if (why != null || double.IsNaN(coverage) || double.IsInfinity(coverage) || !p.CodeDone || !p.ArtDone || coverage < 0.999999)
+                    throw new InvalidOperationException("Feature work incomplete or no longer eligible: " + p.Feature.Name);
+                merged.Add(p.Feature, Math.Min(1.0, coverage));
+            }
+            if (remaining.Count != 0 || merged.Count <= f.Features.Count)
+                throw new InvalidOperationException("Expansion work does not match the saved selection.");
+            return merged;
         }
 
         internal static bool Prefix(SoftwareUpdate __instance, out State __state)
         {
             __state = null;
             if (!Integration.Active) return true;
-            // Only mod-created, explicitly marked native tasks may change framework coverage.
-            bool marked = (__instance.Name ?? "").StartsWith(Integration.Marker, StringComparison.Ordinal);
-            if (!marked) return true;
+            uint[] intended;
+            if (!Pending.Find(__instance, out intended)) return true;
             var f = __instance.TargetFramework;
             var state = new State();
             __state = state;
@@ -570,28 +611,16 @@ namespace FrameworkExpansionNative
                 if (!Integration.Owned(f) || __instance.Features == null || __instance.Done || __instance.AutoDev || __instance.NetworkDeal != null
                     || !__instance.HasFinished || !__instance.HasFinishedCode || !__instance.HasFinishedArt)
                     throw new InvalidOperationException("Complete employee development before finishing this expansion.");
-                if (GameSettings.GameSpeed != 0f)
-                    throw new InvalidOperationException("Pause before finishing this framework update.");
                 if (!Integration.EnterSaveGuard(out state.LockAcquired))
                     throw new InvalidOperationException("A save is in progress.");
                 var changes = __instance.TechLevels ?? new Dictionary<string, TechLevel>();
                 var techs = Integration.EffectiveTechs(f, changes);
-                var merged = new Dictionary<FeatureBase, double>(f.Features);
-                foreach (var p in __instance.Features)
-                {
-                    if (p == null || p.Feature == null) throw new InvalidOperationException("Missing feature work record.");
-                    if (Integration.Existing(f, p.Feature)) continue;
-                    var why = Integration.Reason(f, p.Feature, techs);
-                    double coverage = p.GetOverallProgress();
-                    if (why != null || double.IsNaN(coverage) || double.IsInfinity(coverage) || coverage < 0.99)
-                        throw new InvalidOperationException("Feature work incomplete or no longer eligible: " + p.Feature.Name);
-                    merged.Add(p.Feature, Math.Min(1.0, coverage));
-                }
-                if (merged.Count <= f.Features.Count)
-                    throw new InvalidOperationException("No new features remain to release.");
+                state.Merged = Prepare(f, intended, __instance.Features, feature => Integration.Reason(f, feature, techs));
+                state.PreviousTechs = new Dictionary<string, TechLevel>(f.TechLevels);
+                state.PreviousDate = f.LastUpdate;
+                state.PreviousUpdates = f.Updated;
+                if (changes.Count == 0) state.FeatureDate = SDateTime.Now();
                 state.Framework = f;
-                state.Merged = merged;
-                state.FeatureOnly = changes.Count == 0;
                 return true;
             }
             catch (Exception e) { Integration.Message(null, e.Message); return false; }
@@ -599,17 +628,31 @@ namespace FrameworkExpansionNative
 
         internal static void Postfix(SoftwareUpdate __instance, State __state)
         {
-            if (__state == null || __state.Merged == null || !__instance.Done) return;
+            if (__state == null || __state.Framework == null || !__instance.Done) return;
             // ActualFinish performed the native technology update and normal task cleanup.
             // Publish feature coverage only once native Finish returns successfully.
             __state.Framework.Features = __state.Merged;
-            if (__state.FeatureOnly) __state.Framework.LastUpdate = SDateTime.Now();
+            if (__state.FeatureDate.HasValue) __state.Framework.LastUpdate = __state.FeatureDate;
+            __state.Published = true;
             Debug.Log(Integration.Marker + "Completed native framework update " + __state.Framework.ID);
         }
 
         internal static Exception Finalizer(Exception __exception, State __state)
         {
-            if (__state != null) Integration.ExitSaveGuard(__state.LockAcquired);
+            if (__state == null) return __exception;
+            try
+            {
+                // A native exception after Update but before task cleanup must not
+                // leave a technology upgrade applied without the new coverage.
+                var f = __state.Framework;
+                if (f != null && !__state.Published)
+                {
+                    f.TechLevels = __state.PreviousTechs;
+                    f.Updated = __state.PreviousUpdates;
+                    f.LastUpdate = __state.PreviousDate;
+                }
+            }
+            finally { Integration.ExitSaveGuard(__state.LockAcquired); }
             return __exception;
         }
     }

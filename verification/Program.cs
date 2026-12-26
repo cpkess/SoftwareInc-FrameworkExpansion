@@ -1,0 +1,134 @@
+using System;
+using System.IO;
+using System.Linq;
+using System.Reflection;
+using System.Runtime.CompilerServices;
+using System.Runtime.Loader;
+
+var managed = Path.GetFullPath(args[0]);
+var mod = Path.GetFullPath(args[1]);
+AssemblyLoadContext.Default.Resolving += (ctx, name) => {
+    foreach (var root in new[]{managed, mod, Path.Combine(mod, "lib")}) {
+        var file = Path.Combine(root, name.Name + ".dll");
+        if (File.Exists(file)) return ctx.LoadFromAssemblyPath(file);
+    }
+    return null;
+};
+var game = Assembly.LoadFrom(Path.Combine(managed, "Assembly-CSharp.dll"));
+var dll = Assembly.LoadFrom(Path.Combine(mod, "FrameworkExpansion.dll"));
+Type Game(string name) => game.GetType(name, true);
+Type Mod(string name) => dll.GetType("FrameworkExpansionNative." + name, true);
+const BindingFlags methods = BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Static | BindingFlags.Instance;
+void Check(bool ok, string name) {
+    if (!ok) throw new Exception(name);
+    Console.WriteLine("PASS " + name);
+}
+Check(game.ManifestModule.ModuleVersionId.ToString() == (string)Mod("Integration").GetField("Baseline", methods).GetRawConstantValue(), "game fingerprint");
+Check(dll.GetTypes().Count(t => t.IsSubclassOf(Game("ModMeta"))) == 1 && dll.GetTypes().Count(t => t.IsSubclassOf(Game("ModBehaviour"))) == 1, "mod entry points");
+foreach (var pair in new[]{"UpdateWindow.RefreshTooling","UpdateWindow.RefreshData","UpdateWindow.GetActualTechs","UpdateWindow.LaunchUpdate","SoftwareUpdate.ActualFinish"}) {
+    var names = pair.Split('.');
+    Check(Game(names[0]).GetMethod(names[1], methods, null, Type.EmptyTypes, null) != null, pair);
+}
+foreach (var target in new[]{"SoftwareFramework","SoftwareProduct"})
+    Check(Game("UpdateWindow").GetMethod("Show", new[]{Game(target)}) != null, "Show " + target);
+var taskType = Game("SoftwareUpdate");
+var task = RuntimeHelpers.GetUninitializedObject(taskType);
+var framework = RuntimeHelpers.GetUninitializedObject(Game("SoftwareFramework"));
+void Set(object obj, string field, object value) => obj.GetType().GetField(field,methods).SetValue(obj,value);
+Set(framework,"ID",12u);
+Set(task,"ID",78u);
+Set(task,"TargetFramework",framework);
+var pending = Mod("Pending");
+pending.GetMethod("Track",methods).Invoke(null,new object[]{task,new uint[]{5,9}});
+var tasks = Array.CreateInstance(taskType,1);
+tasks.SetValue(task,0);
+object Save() {
+    var data = Activator.CreateInstance(Game("WriteDictionary"));
+    pending.GetMethod("Save",methods).Invoke(null,new object[]{data,tasks});
+    return data;
+}
+object Read(object data) => Game("WriteDictionary").GetProperty("Item").GetValue(data,new object[]{"v1/12/78"});
+var record = Save();
+Check(((uint[])Read(record)).SequenceEqual(new uint[]{5,9}),"two additions without a name");
+Set(task,"Done",true);
+Check(Read(Save()) == null,"cancelled or completed work omitted");
+var serializer = Game("AltSerialize.Serializer");
+var bytes = serializer.GetMethod("Serialize",new[]{typeof(object),typeof(bool)}).Invoke(null,new[]{record,false});
+var restored = serializer.GetMethod("Deserialize",new[]{typeof(byte[]),typeof(int)}).Invoke(null,new[]{bytes,-1});
+Check(((uint[])Read(restored)).SequenceEqual(new uint[]{5,9}),"native save serializer round trip");
+var progressType = Game("SoftwareWorkItem+FeatureProgress");
+var progress = RuntimeHelpers.GetUninitializedObject(progressType);
+var feature = RuntimeHelpers.GetUninitializedObject(Game("SubFeature"));
+Set(feature,"ID",9u);
+Set(progress,"Feature",feature);
+Set(progress,"DevTime",10d);
+Set(progress,"Progress",3d);
+Set(progress,"ArtProgress",2d);
+var rows = Array.CreateInstance(progressType,1);
+rows.SetValue(progress,0);
+Set(task,"Done",false);
+Set(task,"Features",rows);
+Set(task,"DevTime",10f);
+var payload = serializer.GetMethod("Serialize",new[]{typeof(object),typeof(bool)}).Invoke(null,new object[]{task,false});
+var loaded = serializer.GetMethod("Deserialize",new[]{typeof(byte[]),typeof(int)}).Invoke(null,new[]{payload,-1});
+object Field(object obj,string name) => obj.GetType().GetField(name,methods).GetValue(obj);
+var row = ((Array)Field(loaded,"Features")).GetValue(0);
+Check((uint)Field(loaded,"ID")==78 && (uint)Field(Field(loaded,"TargetFramework"),"ID")==12, "native task and framework IDs");
+Check((uint)Field(Field(row,"Feature"),"ID")==9 && (double)Field(row,"Progress")==3 && (double)Field(row,"ArtProgress")==2,"native partial feature progress");
+var lookup = new object[]{loaded,restored,null};
+Set(loaded,"_name","Renamed");
+Check((bool)pending.GetMethod("Restore",methods).Invoke(null,lookup) && ((uint[])lookup[2]).SequenceEqual(new uint[]{5,9}),"renamed task recovers selection");
+Set(loaded,"ID",79u);
+Check(!(bool)pending.GetMethod("Restore",methods).Invoke(null,lookup),"unrelated update ignored");
+
+var coverage = (System.Collections.IDictionary)Activator.CreateInstance(Game("SoftwareFramework").GetField("Features").FieldType);
+object Feature(uint id) {
+    var item = RuntimeHelpers.GetUninitializedObject(Game("SubFeature"));
+    Set(item,"ID",id);
+    return item;
+}
+var original = Feature(1);
+coverage.Add(original,0.73d);
+Set(framework,"Features",coverage);
+var prepare = Mod("FinishPatch").GetMethod("Prepare",methods);
+System.Collections.IDictionary Prepare(uint[] ids, Array work) =>
+    (System.Collections.IDictionary)prepare.Invoke(null,new object[]{framework,ids,work,new Func<object,string>(_=>null)});
+void Reject(uint[] ids, Array work,string label) {
+    try { Prepare(ids,work); }
+    catch (TargetInvocationException ex) when (ex.InnerException is InvalidOperationException) { Check(true,label); return; }
+    throw new Exception(label);
+}
+Reject(new uint[]{9},rows,"reject partial progress");
+object Finished(object item) {
+    var p = RuntimeHelpers.GetUninitializedObject(progressType);
+    Set(p,"Feature",item);
+    Set(p,"DevTime",10d);
+    Set(p,"Progress",10d);
+    Set(p,"CodeDone",true);
+    Set(p,"ArtDone",true);
+    return p;
+}
+var mixed = Array.CreateInstance(progressType,3);
+mixed.SetValue(Finished(original),0);
+mixed.SetValue(Finished(Feature(5)),1);
+mixed.SetValue(Finished(feature),2);
+Reject(new uint[]{9},mixed,"reject unexpected addition");
+Reject(new uint[]{5,9,10},mixed,"reject missing addition");
+var merged = Prepare(new uint[]{5,9},mixed);
+Check(coverage.Count==1 && merged.Count==3 && (double)merged[original]==0.73d,"mixed update preserves existing coverage without early mutation");
+Set(framework,"Features",merged);
+Reject(new uint[]{5,9},mixed,"reject double completion");
+rows.SetValue(Finished(Feature(11)),0);
+Check(Prepare(new uint[]{11},rows).Count==4,"repeat expansion");
+var dependency = dll.GetReferencedAssemblies().Single(x=>x.Name=="0Harmony");
+var harmony = Assembly.Load(dependency);
+Check(harmony.GetName().Version == dependency.Version && harmony.GetType("HarmonyLib.Harmony") != null,"packaged Harmony assembly version");
+var state = Activator.CreateInstance(Mod("FinishPatch+State"),true);
+Set(state,"Framework",framework);
+Set(state,"PreviousUpdates",2);
+Set(framework,"Updated",3);
+var techs = Activator.CreateInstance(Game("SoftwareFramework").GetField("TechLevels").FieldType);
+Set(state,"PreviousTechs",techs);
+var failure = new Exception("Simulated native cleanup failure");
+var propagated = Mod("FinishPatch").GetMethod("Finalizer",methods).Invoke(null,new object[]{failure,state});
+Check(ReferenceEquals(failure,propagated) && (int)Field(framework,"Updated")==2 && ReferenceEquals(techs,Field(framework,"TechLevels")),"restore technology state on failed Finish");

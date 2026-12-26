@@ -1,24 +1,23 @@
-# Restart audit — 2026-12-25
+# BetaSteam 2.0.8 implementation audit
 
-Incomplete implementation checkpoint, not a release.
+The historical src project logs API discovery and contains an independent model. The pilot uses a floating overlay. The native attempt depended on editable project names, used a fallback release button and excluded additional work from estimates. The current native project reuses the inspected game UI factories, update constructor and employee work records. It extends the existing Update action only.
 
-## Evidence
+The supplied Assembly-CSharp.dll has SHA-256
+`9a0dd0666596a9e4f9fc0ce073568b85e1a1b10bbc3d1fa740e36631a9b40faa`.
+The mod checks the module ID and hook signatures before use.
 
-Inspected AGENTS.md and historical src/, pilot/ and native/ implementations. Extracted user-supplied managed.zip outside the checkout; proprietary assemblies and decompiled inspection files must never be committed or distributed.
+## Save and completion
 
-Installed .NET SDK and ILSpy in the cloud workspace. Native Release build against supplied Managed assemblies succeeds with zero warnings and zero errors after adding the missing UnityEngine.TextRenderingModule reference. Existing tests/Tests.csproj model checks pass. These tests exercise src/Expansion.cs, not native integration.
+The earlier audit incorrectly inferred single-player data loss from WorkItem.ReadData. Its caller is NetworkMessaging. Single-player saves use AltSerialize and native feature references are reconciled by SoftwareWorkItem.FixReferences. Framework Expansion stores a versioned list of intended feature IDs in the game's ModData under the framework and work item IDs. Native progress remains on the SoftwareUpdate. Finished and cancelled work is excluded when saving. Task names play no role.
 
-## Confirmed blockers
+Finish validates the intended IDs and completed progress before native ActualFinish. Coverage is prepared separately and published after native cleanup reports Done. A finalizer restores technology, date and update count if publication fails. It cannot undo arbitrary game or third-party cleanup side effects.
 
-- pilot/ uses the rejected OnGUI overlay. src/DiscoveryMod.cs is discovery tooling, not an implementation.
-- Native expansion identity depends on editable task names.
-- Inspected WorkItem.ReadData: framework update reconstruction invokes the normal SoftwareUpdate constructor from saved technology changes, then LoadProgressData. Inspected SoftwareUpdate.LoadProgressData: it restores progress only for feature IDs already present. Appended expansion features are not reconstructed. The old implementation therefore does not support required mid-project persistence.
-- Native completion runs framework Update and Kill before the mod postfix assigns feature coverage. Transactional failure handling and derived-state refresh remain unverified.
-- Layout attachment relies on finding a vertical layout ancestor. Scene behavior and control lifetime remain untested.
-- Feature effort is appended to work but the selection UI does not include it in native estimates.
+## Validation
 
-## Continuation
+The Release build used the supplied game libraries. Standalone model checks passed. The verification executable exercises the native serializer with isolated objects, hook discovery, pending record matching, missing and incomplete work, mixed updates, duplicate completion and repeat expansions. The merge tests supply an eligibility callback and do not exercise live game rules.
 
-The owner selected continuation on their Windows gaming PC. Read AGENTS.md there and inspect E:\SteamLibrary\steamapps\common\Software Inc. Validate actual assembly identity and native persistence hooks before implementing durable expansion records. Implement and test native UI, work creation, cancellation, repeated completion, rename safety and save/reload using a disposable save. Do not install over existing mod files or alter real saves without permission.
+No game runtime or Steam drive is mounted in the cloud instance. Validate the following on a disposable Windows save before public release.
 
-No ready-to-install release ZIP has been produced. Native runtime testing has not run. A successful build of the historical implementation is not acceptance. Finish implementation, run feasible tests, package only compiled mod plus redistributable dependencies/licenses in DLLMods layout, and push the completed work. Never package game DLLs or user saves.
+- Verify mod loading, Harmony resolution and the native dialog layout, scrolling, selection reset, team changes, estimates and technology gating.
+- Check ordinary product and technology-only updates, a feature-only project and a mixed project. Observe employee progress and cancel one project.
+- Save and reload a renamed partial project, finish it, save again and repeat an expansion. Check framework identity, ownership, coverage, licensing, existing products and availability in a new design.

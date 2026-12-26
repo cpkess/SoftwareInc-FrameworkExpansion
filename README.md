@@ -1,14 +1,15 @@
 # Framework Expansion
 
-**No working release is available.** The previous pilot and native development attempts did not produce a verified installation. Their source remains in the repository for reference, but neither is recommended for players.
+Precompiled test build for Software Inc. BetaSteam 2.0.8 on Windows. The build and headless checks passed. The mod still needs an in-game test on a disposable save.
 
-## Restart requirements
+## Installation
 
-- Target Software Inc. BetaSteam 2.0.8 first, with explicit compatibility checks for newer beta builds.
-- Integrate with **Your Releases > Frameworks > Update Framework**, using the game's normal UI.
-- Select additional features and technology upgrades in one native development project; normal teams, progress, cancellation and Finish.
-- Preserve framework identity, ownership, existing coverage, licensing and save compatibility.
-- Deliver a precompiled, self-contained mod ZIP containing required redistributable dependencies. Installation must not require a command script, SDK, manual compilation or separately downloaded dependency.
-- Verify compilation against the supplied game assemblies, then validate the native UI and work lifecycle before calling it a working release. Do not publish proprietary game assemblies or user saves.
+Close Software Inc. Extract the ZIP into the game folder so the mod is at `DLLMods/FrameworkExpansion/FrameworkExpansion.dll`. Keep the included `lib/0Harmony.dll` in place. Move any older Framework Expansion or pilot folder outside DLLMods first. Start the game and enable Framework Expansion in the code mod settings. Use a disposable single-player save and keep the mod enabled while work is pending.
 
-The old `pilot/` and `native/` folders are historical, unverified experiments. Do not follow their installation instructions. The current development environment cannot compile or run the game; no new binary has been produced.
+## Updating a framework
+
+In Your Releases, open Frameworks, select one framework you own and choose Update Framework. Select additional features and optionally raise technology levels. Choose development teams and start the update. Use the normal project controls to cancel or Finish. An update with no added features follows the original game path.
+
+The supported additions are compatible, unlocked level 0–2 subfeatures on existing specializations. Hardware, scripted features, specializations with external tooling dependencies and multiplayer are excluded. Existing features and unavailable choices appear as disabled rows. The extension requires a supported native layout and the inspected assembly version.
+
+See [build and verification](native/README.md) and [audit](docs/restart-audit.md) for test scope and remaining checks.
