@@ -233,9 +233,9 @@ namespace FrameworkExpansionNative
             TechLevel tech;
             if (!techs.TryGetValue(feature.Spec, out tech) || tech == null
                 || !feature.IsUnlocked(techs, f.Category)) return "Requires newer technology";
-            var sub = feature as SubFeature;
-            if (sub == null) return "New specializations are not supported yet";
-            if (sub.GetEntryPoints() != ScriptSystem.EntryPoint.None) return "Scripted features are not supported yet";
+            // Only level 3 initializes the script table in 2.0.8. The level
+            // guard above excludes it, so GetEntryPoints is unsafe here.
+            if (!(feature is SubFeature)) return "New specializations are not supported yet";
             var spec = f.Features.Keys.OfType<SpecFeature>().FirstOrDefault(x => x.Spec == feature.Spec);
             if (spec == null) return "Requires existing specialization";
             if (spec.Dependencies == null || spec.Dependencies.Length != 0) return "External tool dependencies not supported yet";

@@ -132,3 +132,32 @@ Set(state,"PreviousTechs",techs);
 var failure = new Exception("Simulated native cleanup failure");
 var propagated = Mod("FinishPatch").GetMethod("Finalizer",methods).Invoke(null,new object[]{failure,state});
 Check(ReferenceEquals(failure,propagated) && (int)Field(framework,"Updated")==2 && ReferenceEquals(techs,Field(framework,"TechLevels")),"restore technology state on failed Finish");
+
+// The game only creates the script dictionary for level 3. Exercise the
+// actual dialog predicate with ordinary subfeatures and no Unity scene.
+var type = RuntimeHelpers.GetUninitializedObject(Game("SoftwareType"));
+var category = RuntimeHelpers.GetUninitializedObject(Game("SoftwareCategory"));
+Set(category,"Name","Test");
+Set(framework,"Category",category);
+Set(framework,"Type",type);
+var spec = Activator.CreateInstance(Game("SpecFeature"),"System","Test");
+Set(spec,"ID",41u);
+merged.Add(spec,1d);
+var catalog = (System.Collections.IDictionary)Activator.CreateInstance(Game("SoftwareType").GetField("Features").FieldType);
+Set(type,"Features",catalog);
+var candidate = Feature(42);
+Set(candidate,"Spec","System");
+Set(candidate,"DevTime",1f);
+catalog.Add("Candidate",candidate);
+var tech = RuntimeHelpers.GetUninitializedObject(Game("TechLevel"));
+Set(tech,"Year",100);
+((System.Collections.IDictionary)techs).Add("System",tech);
+string Reason(int level) {
+    Set(candidate,"_level",level);
+    return (string)Mod("Integration").GetMethod("Reason",methods).Invoke(null,new[]{framework,candidate,techs});
+}
+Check(Reason(1)==null,"level 1 feature without scripts is eligible");
+Check(Reason(2)==null,"level 2 feature without scripts is eligible");
+Check(Reason(3)!=null,"level 3 remains excluded");
+Set(spec,"Dependencies",new[]{"Tool"});
+Check(Reason(2)=="External tool dependencies not supported yet","tool restriction still applies");
