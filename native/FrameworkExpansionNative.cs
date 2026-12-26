@@ -6,6 +6,7 @@ using System.IO;
 using HarmonyLib;
 using UnityEngine;
 using UnityEngine.UI;
+using UnityEngine.EventSystems;
 
 namespace FrameworkExpansionNative
 {
@@ -181,8 +182,9 @@ namespace FrameworkExpansionNative
 
         internal static void Clear()
         {
-            foreach (var toggle in Rows.Values)
-                if (toggle != null) { toggle.gameObject.SetActive(false); UnityEngine.Object.Destroy(toggle.gameObject); }
+            if (sizing != null) sizing.Dispose();
+            sizing = null;
+            // The scroll content owns both the cards and their child toggles.
             Rows.Clear();
             Selected.Clear();
             if (featureScroll != null) { featureScroll.gameObject.SetActive(false); UnityEngine.Object.Destroy(featureScroll.gameObject); }
@@ -244,6 +246,50 @@ namespace FrameworkExpansionNative
             return null;
         }
 
+        private const float PickerHeight = 240f;
+
+        internal static IEnumerable<KeyValuePair<SpecFeature, SubFeature[]>> FeatureGroups(SoftwareFramework f)
+        {
+            // Preserve the catalog order used by New Software. FeatureCard.Init
+            // handles the native level headers and orders rows by development time.
+            var catalog = f.Type.Features.Values;
+            var children = catalog.OfType<SubFeature>()
+                .Where(x => x.IsCompatible(f.Category.Name)).ToLookup(x => x.Spec);
+            foreach (var spec in catalog.OfType<SpecFeature>())
+                if (spec.IsCompatible(f.Category.Name))
+                    yield return new KeyValuePair<SpecFeature, SubFeature[]>(spec, children[spec.Spec].ToArray());
+        }
+
+        private static void AddCards(UpdateWindow w, SoftwareFramework f, RectTransform content)
+        {
+            var prefab = HUD.Instance.docWindow.FeatureCardPrefab;
+            foreach (var group in FeatureGroups(f))
+            {
+                var card = UnityEngine.Object.Instantiate(prefab);
+                card.transform.SetParent(content, false);
+                // Use the framework overload so selection never edits a design document.
+                card.Init(group.Key, group.Value, f.Category);
+                card.SetTechDirect(null);
+                card.MainToggle.SetIsOnNoEvents(Existing(f, group.Key));
+                SetHeight(card.gameObject, card.MainPanel.sizeDelta.y);
+                foreach (var pair in card.SubFeatures)
+                {
+                    uint id = pair.Key.ID;
+                    var row = pair.Value;
+                    row.group = null;
+                    row.onValueChanged = new Toggle.ToggleEvent();
+                    row.isOn = Existing(f, pair.Key);
+                    row.onValueChanged.AddListener(value =>
+                    {
+                        if (window != w || framework != f || !row.interactable) return;
+                        if (value) Selected.Add(id); else Selected.Remove(id);
+                        w.RefreshTooling();
+                    });
+                    Rows.Add(id, row);
+                }
+            }
+        }
+
         internal static void Attach(UpdateWindow w, SoftwareFramework f)
         {
             if (!Active || !Owned(f) || w == null || w.Framework != f || w.Window == null || !w.Window.Shown)
@@ -275,7 +321,7 @@ namespace FrameworkExpansionNative
                 if (featureScroll.content == null) throw new InvalidOperationException("Native scroll content unavailable");
                 featureScroll.horizontal = false;
                 featureScroll.vertical = true;
-                SetHeight(featureScroll.gameObject, 180f);
+                SetHeight(featureScroll.gameObject, PickerHeight);
                 var content = featureScroll.content;
                 var group = content.GetComponent<LayoutGroup>();
                 if (group != null && !(group is VerticalLayoutGroup))
@@ -285,7 +331,7 @@ namespace FrameworkExpansionNative
                 vertical.childControlWidth = true;
                 vertical.childForceExpandHeight = false;
                 vertical.childForceExpandWidth = true;
-                vertical.spacing = 2f;
+                vertical.spacing = 6f;
                 var fitter = content.GetComponent<ContentSizeFitter>() ?? content.gameObject.AddComponent<ContentSizeFitter>();
                 fitter.verticalFit = ContentSizeFitter.FitMode.PreferredSize;
                 fitter.horizontalFit = ContentSizeFitter.FitMode.Unconstrained;
@@ -295,33 +341,16 @@ namespace FrameworkExpansionNative
                 content.anchoredPosition = Vector2.zero;
                 content.sizeDelta = Vector2.zero;
                 featureScroll.gameObject.SetActive(true);
-                foreach (var feature in f.Type.Features.Values.Where(x => x != null && x is SubFeature
-                    && x.IsCompatible(f.Category.Name)).OrderBy(x => x.Spec).ThenBy(x => x.Level).ThenBy(x => x.Name))
-                {
-                    if (Rows.ContainsKey(feature.ID)) continue;
-                    var row = WindowManager.SpawnCheckbox();
-                    if (row == null) throw new InvalidOperationException("Native checkbox unavailable");
-                    row.transform.SetParent(content, false);
-                    SetHeight(row.gameObject, 25f);
-                    row.name = "FrameworkExpansionFeature_" + feature.ID;
-                    row.onValueChanged = new Toggle.ToggleEvent();
-                    row.group = null;
-                    row.isOn = false;
-                    if (row.GetComponentInChildren<Text>(true) == null)
-                    {
-                        row.gameObject.SetActive(false);
-                        UnityEngine.Object.Destroy(row.gameObject);
-                        throw new InvalidOperationException("Native toggle label missing");
-                    }
-                    uint id = feature.ID;
-                    row.onValueChanged.AddListener(value =>
-                    {
-                        if (value) Selected.Add(id); else Selected.Remove(id);
-                        if (window == w) w.RefreshTooling();
-                    });
-                    Rows.Add(id, row);
-                    row.gameObject.SetActive(true);
-                }
+                var panel = new GameObject("FrameworkCategories", typeof(RectTransform), typeof(FlexibleColumnLayout));
+                panel.transform.SetParent(content, false);
+                var columns = panel.GetComponent<FlexibleColumnLayout>();
+                columns.ViewTransform = (RectTransform)featureScroll.transform;
+                columns.ViewTransformOffset = new Vector2(32f, 0f);
+                columns.ColumnWidth = 256f;
+                columns.Spacing = 6f;
+                AddCards(w, f, (RectTransform)panel.transform);
+                sizing = new PickerSizing(w.Window);
+                sizing.Enable();
                 w.RefreshTooling();
                 featureScroll.verticalNormalizedPosition = 1f;
                 var rect = host as RectTransform;
@@ -344,12 +373,125 @@ namespace FrameworkExpansionNative
             if (rect != null) rect.SetSizeWithCurrentAnchors(RectTransform.Axis.Vertical, height);
         }
 
-        // Vanilla recomputes the entire window height whenever teams or techs change.
+        private static PickerSizing sizing;
+
+        // UpdateWindow is shared with products. Only borrow its resize controls
+        // while the framework picker is attached.
+        internal static float WindowHeight(float requested, float minimum, float available)
+        {
+            return Math.Min(available, Math.Max(requested, minimum));
+        }
+
+        internal static float ListHeight(float windowHeight, float fixedHeight)
+        {
+            return Math.Max(72f, windowHeight - fixedHeight);
+        }
+
+        private sealed class PickerSizing : IDisposable
+        {
+            private readonly GUIWindow gui;
+            private readonly Vector2 originalSize, originalMin;
+            private readonly bool wasResizable, wasContinuous;
+            private readonly string originalId;
+            private readonly UnityEngine.Events.UnityEvent originalEvent;
+            private GameObject grip;
+            private float fixedHeight;
+            private Vector2 requested;
+
+            internal PickerSizing(GUIWindow gui)
+            {
+                this.gui = gui;
+                originalSize = gui.rectTransform.sizeDelta;
+                originalMin = gui.MinSize;
+                originalId = gui.WindowSizeID;
+                originalEvent = gui.OnSizeChanged;
+                wasResizable = gui.CanSize;
+                wasContinuous = gui.ContinuallyUpdateSize;
+            }
+
+            internal void Enable()
+            {
+                gui.WindowSizeID = "FrameworkExpansion.Update";
+                var saved = Options.GetWindowSize(gui.WindowSizeID);
+                if (saved != null) requested = new Vector2(saved.z, saved.w);
+                if (gui.SizeButton == null)
+                {
+                    // Some fixed-size prefabs omit the handle. Delegate the drag
+                    // itself to GUIWindow, including UI scaling and size limits.
+                    grip = WindowManager.SpawnButton().gameObject;
+                    var handle = (RectTransform)grip.transform;
+                    handle.SetParent(gui.rectTransform, false);
+                    handle.anchorMin = handle.anchorMax = handle.pivot = new Vector2(1f, 0f);
+                    handle.anchoredPosition = Vector2.zero;
+                    handle.sizeDelta = new Vector2(20f, 20f);
+                    grip.GetComponentInChildren<Text>(true).text = "◢";
+                    var trigger = grip.AddComponent<EventTrigger>();
+                    var down = new EventTrigger.Entry { eventID = EventTriggerType.PointerDown };
+                    down.callback.AddListener(_ => gui.BeginSize());
+                    trigger.triggers.Add(down);
+                    gui.SizeButton = grip;
+                }
+                gui.SizeButton.SetActive(true);
+                gui.ContinuallyUpdateSize = true;
+                if (gui.OnSizeChanged == null) gui.OnSizeChanged = new UnityEngine.Events.UnityEvent();
+                gui.OnSizeChanged.AddListener(Dragged);
+            }
+
+            internal void Refresh()
+            {
+                if (gui.IsCollapsed) return;
+                var rect = gui.rectTransform;
+                // RefreshTooling has just written the vanilla height, including
+                // any estimate and team warnings. Reserve the rest for cards.
+                fixedHeight = rect.sizeDelta.y + 52f;
+                float width = Screen.width / Options.UISize;
+                float height = Screen.height / Options.UISize;
+                gui.MinSize = new Vector2(Math.Min(width, Math.Max(310f, originalMin.x)),
+                    Math.Min(height, Math.Max(originalMin.y, fixedHeight + 112f)));
+                if (requested.y <= 0f)
+                    requested = new Vector2(Math.Max(originalSize.x, 600f), fixedHeight + PickerHeight);
+                rect.sizeDelta = new Vector2(Mathf.Clamp(requested.x, gui.MinSize.x, width),
+                    WindowHeight(requested.y, gui.MinSize.y, height));
+                var pos = rect.anchoredPosition;
+                rect.anchoredPosition = new Vector2(Mathf.Clamp(pos.x, 0, width - rect.sizeDelta.x),
+                    Mathf.Clamp(pos.y, rect.sizeDelta.y - height, 0));
+                Fit();
+            }
+
+            private void Dragged()
+            {
+                if (gui.IsCollapsed || fixedHeight == 0f) return;
+                requested = gui.rectTransform.sizeDelta;
+                Fit();
+            }
+
+            private void Fit()
+            {
+                SetHeight(featureScroll.gameObject, ListHeight(gui.rectTransform.sizeDelta.y, fixedHeight));
+                LayoutRebuilder.MarkLayoutForRebuild(featureScroll.content);
+            }
+
+            public void Dispose()
+            {
+                if (gui == null) return;
+                gui.OnSizeChanged?.RemoveListener(Dragged);
+                gui.OnSizeChanged = originalEvent;
+                gui.ContinuallyUpdateSize = wasContinuous;
+                gui.WindowSizeID = originalId;
+                gui.MinSize = originalMin;
+                gui.rectTransform.sizeDelta = originalSize;
+                if (gui.SizeButton != null) gui.SizeButton.SetActive(wasResizable);
+                if (grip != null)
+                {
+                    gui.SizeButton = null;
+                    UnityEngine.Object.Destroy(grip);
+                }
+            }
+        }
+
         internal static void Resize(UpdateWindow w)
         {
-            if (w != window || heading == null || featureScroll == null || w.Framework != framework) return;
-            var rect = w.Window.rectTransform;
-            rect.sizeDelta += new Vector2(0, 232);
+            if (w == window && w.Framework == framework && featureScroll != null) sizing?.Refresh();
         }
 
         private static void Estimate(UpdateWindow w, Dictionary<string, TechLevel> techs)
@@ -392,17 +534,12 @@ namespace FrameworkExpansionNative
                 var feature = framework.Type.GetFeature(pair.Key);
                 string why = Reason(framework, feature, techs);
                 row.interactable = why == null;
-                if (why != null && row.isOn)
-                {
-                    Selected.Remove(pair.Key);
-                    var listeners = row.onValueChanged;
-                    row.onValueChanged = new Toggle.ToggleEvent();
-                    try { row.isOn = false; }
-                    finally { row.onValueChanged = listeners; }
-                }
-                var label = row.GetComponentInChildren<Text>(true);
-                if (label != null && feature != null)
-                    label.text = feature.GetLocalizedName() + (why == null ? "" : " (" + why + ")");
+                if (why != null) Selected.Remove(pair.Key);
+                bool included = feature != null && Existing(framework, feature);
+                bool check = included || Selected.Contains(pair.Key);
+                if (row.isOn != check) row.SetIsOnNoEvents(check);
+                var tip = row.GetComponent<FeatureTipperTarget>();
+                if (tip != null) tip.Warning = why;
             }
             Estimate(w, techs);
         }

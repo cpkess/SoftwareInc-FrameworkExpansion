@@ -8,7 +8,7 @@ Close Software Inc. Extract the ZIP into the game folder so the mod is at `DLLMo
 
 ## Updating a framework
 
-In Your Releases, open Frameworks, select one framework you own and choose Update Framework. Select additional features and optionally raise technology levels. Choose development teams and start the update. Use the normal project controls to cancel or Finish. An update with no added features follows the original game path.
+In Your Releases, open Frameworks, select one framework you own and choose Update Framework. Drag the lower-right corner to resize the window. The feature cards use the same categories and star levels as New Software. Included features are checked and locked. Hover over a disabled feature for the reason. Select additional features and optionally raise technology levels. Choose development teams and start the update. Use the normal project controls to cancel or Finish. An update with no added features follows the original game path.
 
 The supported additions are compatible, unlocked level 0–2 subfeatures on existing specializations. Hardware, scripted features, specializations with external tooling dependencies and multiplayer are excluded. Existing features and unavailable choices appear as disabled rows. The extension requires a supported native layout and the inspected assembly version.
 

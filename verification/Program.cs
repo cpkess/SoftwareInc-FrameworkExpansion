@@ -161,3 +161,35 @@ Check(Reason(2)==null,"level 2 feature without scripts is eligible");
 Check(Reason(3)!=null,"level 3 remains excluded");
 Set(spec,"Dependencies",new[]{"Tool"});
 Check(Reason(2)=="External tool dependencies not supported yet","tool restriction still applies");
+
+// Interleave catalog entries and include a restricted feature and an
+// already covered one to exercise the same groups sent to FeatureCard.
+var secondSpec = Activator.CreateInstance(Game("SpecFeature"),"Audio","Test");
+var audio = Feature(55);
+Set(audio,"Spec","Audio");
+Set(audio,"_level",3);
+var hidden = Feature(56);
+Set(hidden,"Spec","System");
+Set(hidden,"SoftwareCategories",new System.Collections.Generic.Dictionary<string,int>{{"Other",1990}});
+Set(original,"Spec","System");
+catalog.Add("Audio",secondSpec);
+catalog.Add("Hidden",hidden);
+catalog.Add("System",spec);
+catalog.Add("Sound",audio);
+catalog.Add("Owned",original);
+var integration = Mod("Integration");
+var groups = ((System.Collections.IEnumerable)integration.GetMethod("FeatureGroups",methods)
+    .Invoke(null,new[]{framework})).Cast<object>().ToArray();
+object Property(object obj,string name) => obj.GetType().GetProperty(name).GetValue(obj);
+object[] Children(int index) => ((Array)Property(groups[index],"Value")).Cast<object>().ToArray();
+Check(groups.Length==2 && Property(groups[0],"Key")==secondSpec && Property(groups[1],"Key")==spec,
+    "native category order");
+Check(Children(0).SequenceEqual(new[]{audio}),"show locked level 3 under its category");
+Check(Children(1).SequenceEqual(new[]{candidate,original}),"retain owned features and filter incompatible rows");
+float Size(string method,params object[] values) => (float)integration.GetMethod(method,methods).Invoke(null,values);
+Check(Size("WindowHeight",650f,400f,800f)==650f && Size("WindowHeight",650f,510f,800f)==650f,
+    "team warnings preserve the requested height when there is room");
+Check(Size("WindowHeight",900f,400f,800f)==800f && Size("WindowHeight",240f,400f,800f)==400f,
+    "respect screen height and minimum dialog size");
+Check(Size("ListHeight",650f,350f)==300f && Size("ListHeight",750f,350f)==400f &&
+    Size("ListHeight",750f,434f)==316f,"resize card viewport and reserve estimate space");
