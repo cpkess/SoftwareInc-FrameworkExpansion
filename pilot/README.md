@@ -1,17 +1,14 @@
 # Beta 2.0.8 experimental pilot
 
-**Uncompiled, untested in-game source. Not a production release.** This is a standalone code mod; do not install the older src/ diagnostic or tests with it. No Harmony dependency. Designed for the supplied BetaSteam 2.0.8 Windows assembly.
+**Uncompiled in the development environment; not a production release.** The built-in source compiler failed to resolve UnityEngine.GUI. The supplied game archive contains UnityEngine.IMGUIModule.dll; build externally using explicit references instead. Do not install the .cs source alongside the DLL.
 
-## Install for a first smoke test
+## Windows build and install
 
-1. Back up the original save and create a separate disposable test save. Do not test on the only copy of a real save.
-2. Steam > Software Inc. > Manage > Browse local files. Create DLLMods/FrameworkExpansion in the game root (not in Managed).
-3. Save the raw pilot/FrameworkExpansion.cs from this repo into that directory. Only that one file belongs in the folder for source-mode installation.
-4. Restart the game. Enable the code mod from the Mods settings. The source uses C# 3 syntax for the built-in compiler (see https://swinc.net/wiki/index.php/Code_Modding). If compilation fails, collect the error; do not change game libraries or bypass checks.
-5. Load the disposable save. Look for Framework Expansion near the upper-right corner. Initially the panel only lists owned frameworks and candidate features; it cannot create projects without the explicit experimental checkbox.
-6. Report whether the panel appears, whether it displays Exact assembly match, and which features are listed. Collect any errors.
-
-If the game's compiler cannot resolve a reference, the optional build project is for use with .NET SDK and the .NET Framework 4.8 developer pack: dotnet build pilot/FrameworkExpansion.Pilot.csproj -c Release -p:GameDir="YOUR GAME DIRECTORY". Install only the resulting mod DLL instead of the .cs. Never distribute the game's DLLs.
+1. Download the repository ZIP from https://github.com/cpkess/SoftwareInc-FrameworkExpansion/archive/refs/heads/main.zip and extract it.
+2. Close Software Inc. Open the extracted `pilot` directory and run `Build-Windows.cmd` (or run `powershell -NoProfile -File .\\Build-Windows.ps1` from PowerShell if permitted). The launcher sets execution policy for that process only.
+3. Paste the game root from Steam > Manage > Browse local files. The script uses the Windows .NET Framework compiler and explicit local game references, including IMGUI. No game DLL is copied or published.
+4. If compilation succeeds, enter YES to install; prior mod source/DLL is backed up outside the mod folder. If it fails, send `pilot/build/compiler.log`. No installed files are modified on compiler failure.
+5. Restart the game, enable the mod, and load a disposable test save. Leave experimental actions disabled for the first smoke test.
 
 ## Experimental native development test (only after smoke test passes)
 
