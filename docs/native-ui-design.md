@@ -29,4 +29,4 @@ Use capability/signature checks plus a tested assembly fingerprint. Disable the 
 
 ## Status
 
-Design approved by the repository owner. Native UI and completion integration are not implemented or compiled yet. The pilot directory is retained only as a historical experimental implementation, not a recommended install. Do not advertise the native workflow as available until tested.
+The native source implementation is in native/FrameworkExpansionNative.cs. Static inspection confirms the release list action, framework update dialog, native UI factories and update completion hook. The mod no longer uses IMGUI. It attaches to the existing update action or provides a guarded fallback within the game's release action panel. Multi-feature and mixed-technology work creation and normal Finish hooks are implemented in source. Build, runtime layout, employee work, save persistence, estimate accuracy and release atomicity still require validation. The pilot directory is historical only.
