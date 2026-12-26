@@ -1,16 +1,18 @@
 # Framework Expansion
 
-A Software Inc. mod for adding features to an existing framework through real development work, retaining its original identity and licensing history.
+A Software Inc. mod for adding features to an existing framework through real development work while retaining its original identity and licensing history.
 
-**Status: experimental source pilot for BetaSteam 2.0.8.** Not compiled or tested in the game. Do not use on a valued save.
+## Intended workflow
 
-- [Install and smoke-test the pilot](pilot/README.md)
-- [Standalone source mod](pilot/FrameworkExpansion.cs)
-- [Validation matrix](docs/test-matrix.md)
+**Your Releases > Frameworks > Update Framework**
+
+Extend the normal framework update dialog to support new features, technology upgrades, or both. Use the game's normal team assignment, progress and Finish action. No floating interface or separate release workflow.
+
+- [Native UI design and acceptance criteria](docs/native-ui-design.md)
 - [Beta 2 compatibility notes](docs/beta-2-compatibility.md)
 
-The pilot uses the real game's feature catalog, technology checks and native SoftwareUpdate work item. Its guarded release adds feature coverage to the same framework after employees complete the work. Unknown game assembly fingerprints cannot enable writes. Single-player only.
+## Status
 
-Current limitations: one feature per active pilot task, existing tech levels only, no external tool dependencies, native code/art stage only, explicit release through the mod panel, no mid-task save/reload support. Pause the game before starting, cancelling, or releasing. Use the test checklist before any wider release.
+Target: BetaSteam 2.0.8 and future beta builds after compatibility validation. Native integration is not yet implemented or tested. The earlier IMGUI overlay in [pilot/](pilot/) is an experimental historical prototype, not the intended interface or a recommended installation. The src/ and tests/ folders contain the standalone rules prototype. No game DLLs or user saves are included.
 
-The src/ and tests/ folders contain the original standalone development model and diagnostic code, not the installable pilot. Do not combine them with pilot/FrameworkExpansion.cs. No game DLLs or user saves are included.
+Do not use the pilot on a valued save. No production release is available.
