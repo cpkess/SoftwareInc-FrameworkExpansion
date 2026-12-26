@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Linq;
 using System.Reflection;
+using System.IO;
 using HarmonyLib;
 using UnityEngine;
 using UnityEngine.UI;
@@ -13,6 +14,25 @@ namespace FrameworkExpansionNative
         public static bool GiveMeFreedom = true;
         public override string Name { get { return "Framework Expansion"; } }
         public override void ConstructOptionsScreen(RectTransform parent, bool inGame) { }
+
+        // Official mod dependency mechanism: keep Harmony private to this mod folder.
+        private static ResolveEventHandler dependencyResolver;
+        public override void Initialize(ModController.DLLMod parentMod)
+        {
+            if (dependencyResolver != null) AppDomain.CurrentDomain.AssemblyResolve -= dependencyResolver;
+            string path = Path.Combine(parentMod.FolderPath(), "lib/0Harmony.dll");
+            dependencyResolver = (sender, args) =>
+            {
+                var requested = new AssemblyName(args.Name);
+                if (!string.Equals(requested.Name, "0Harmony", StringComparison.OrdinalIgnoreCase) || !File.Exists(path))
+                    return null;
+                var actual = AssemblyName.GetAssemblyName(path);
+                if (actual.Version != requested.Version) return null;
+                return Assembly.LoadFrom(path);
+            };
+            AppDomain.CurrentDomain.AssemblyResolve += dependencyResolver;
+            base.Initialize(parentMod);
+        }
     }
 
     public sealed class ExpansionBehaviour : ModBehaviour
@@ -35,6 +55,7 @@ namespace FrameworkExpansionNative
         private static UpdateWindow window;
         private static SoftwareFramework framework;
         private static Text heading;
+        private static ScrollRect featureScroll;
         private static readonly Dictionary<uint, Toggle> Rows = new Dictionary<uint, Toggle>();
         private static readonly HashSet<uint> Selected = new HashSet<uint>();
 
@@ -114,7 +135,9 @@ namespace FrameworkExpansionNative
                 if (toggle != null) { toggle.gameObject.SetActive(false); UnityEngine.Object.Destroy(toggle.gameObject); }
             Rows.Clear();
             Selected.Clear();
+            if (featureScroll != null) { featureScroll.gameObject.SetActive(false); UnityEngine.Object.Destroy(featureScroll.gameObject); }
             if (heading != null) { heading.gameObject.SetActive(false); UnityEngine.Object.Destroy(heading.gameObject); }
+            featureScroll = null;
             heading = null;
             window = null;
             framework = null;
@@ -148,7 +171,7 @@ namespace FrameworkExpansionNative
                 || !feature.IsUnlocked(techs, f.Category)) return "Requires newer technology";
             var sub = feature as SubFeature;
             if (sub == null) return "New specializations are not supported yet";
-            if (sub.GetEntryPoints() != EntryPoint.None) return "Scripted features are not supported yet";
+            if (sub.GetEntryPoints() != ScriptSystem.EntryPoint.None) return "Scripted features are not supported yet";
             var spec = f.Features.Keys.OfType<SpecFeature>().FirstOrDefault(x => x.Spec == feature.Spec);
             if (spec == null) return "Requires existing specialization";
             if (spec.Dependencies == null || spec.Dependencies.Length != 0) return "External tool dependencies not supported yet";
@@ -161,8 +184,7 @@ namespace FrameworkExpansionNative
         {
             if (!Active || !Owned(f) || w == null || w.Framework != f || w.Window == null || !w.Window.Shown)
                 return;
-            if (w.TechPanel == null || w.BugToggle == null || w.TeamLabel == null
-                || w.TechPanel.GetComponent<VerticalLayoutGroup>() == null)
+            if (w.TechPanel == null || w.TechPanel.GetComponent<VerticalLayoutGroup>() == null)
             {
                 Debug.LogWarning(Marker + "Native vertical update layout unavailable; no feature controls added.");
                 return;
@@ -171,15 +193,51 @@ namespace FrameworkExpansionNative
             {
                 window = w;
                 framework = f;
-                // Reuse actual game UI prefabs/components, not Unity IMGUI or an independent canvas.
-                heading = UnityEngine.Object.Instantiate(w.TeamLabel, w.TechPanel, false);
+                // Spawn the game's own styled UI components, not Unity IMGUI or an independent canvas.
+                heading = WindowManager.SpawnLabel();
+                if (heading == null) throw new InvalidOperationException("Native label unavailable");
+                heading.transform.SetParent(w.TechPanel, false);
                 heading.name = "FrameworkExpansionHeading";
+                heading.horizontalOverflow = HorizontalWrapMode.Wrap;
+                heading.verticalOverflow = VerticalWrapMode.Overflow;
+                SetHeight(heading.gameObject, 42f);
                 heading.gameObject.SetActive(true);
+
+                featureScroll = WindowManager.SpawnScrollView();
+                if (featureScroll == null) throw new InvalidOperationException("Native scroll view unavailable");
+                featureScroll.transform.SetParent(w.TechPanel, false);
+                featureScroll.name = "FrameworkExpansionFeatures";
+                if (featureScroll.content == null) throw new InvalidOperationException("Native scroll content unavailable");
+                featureScroll.horizontal = false;
+                featureScroll.vertical = true;
+                SetHeight(featureScroll.gameObject, 180f);
+                var content = featureScroll.content;
+                var group = content.GetComponent<LayoutGroup>();
+                if (group != null && !(group is VerticalLayoutGroup))
+                    throw new InvalidOperationException("Unexpected native scroll layout");
+                var vertical = group as VerticalLayoutGroup ?? content.gameObject.AddComponent<VerticalLayoutGroup>();
+                vertical.childControlHeight = true;
+                vertical.childControlWidth = true;
+                vertical.childForceExpandHeight = false;
+                vertical.childForceExpandWidth = true;
+                vertical.spacing = 2f;
+                var fitter = content.GetComponent<ContentSizeFitter>() ?? content.gameObject.AddComponent<ContentSizeFitter>();
+                fitter.verticalFit = ContentSizeFitter.FitMode.PreferredSize;
+                fitter.horizontalFit = ContentSizeFitter.FitMode.Unconstrained;
+                content.anchorMin = new Vector2(0f, 1f);
+                content.anchorMax = new Vector2(1f, 1f);
+                content.pivot = new Vector2(0.5f, 1f);
+                content.anchoredPosition = Vector2.zero;
+                content.sizeDelta = Vector2.zero;
+                featureScroll.gameObject.SetActive(true);
                 foreach (var feature in f.Type.Features.Values.Where(x => x != null && x is SubFeature
                     && !Existing(f, x) && x.IsCompatible(f.Category.Name)).OrderBy(x => x.Spec).ThenBy(x => x.Level).ThenBy(x => x.Name))
                 {
                     if (Rows.ContainsKey(feature.ID)) continue;
-                    var row = UnityEngine.Object.Instantiate(w.BugToggle, w.TechPanel, false);
+                    var row = WindowManager.SpawnCheckbox();
+                    if (row == null) throw new InvalidOperationException("Native checkbox unavailable");
+                    row.transform.SetParent(content, false);
+                    SetHeight(row.gameObject, 25f);
                     row.name = "FrameworkExpansionFeature_" + feature.ID;
                     row.onValueChanged = new Toggle.ToggleEvent();
                     row.group = null;
@@ -200,13 +258,25 @@ namespace FrameworkExpansionNative
                     row.gameObject.SetActive(true);
                 }
                 Refresh(w);
-                LayoutRebuilder.MarkLayoutForRebuild(w.TechPanel as RectTransform);
+                featureScroll.verticalNormalizedPosition = 1f;
+                var rect = w.TechPanel as RectTransform;
+                if (rect != null) LayoutRebuilder.MarkLayoutForRebuild(rect);
             }
             catch (Exception e)
             {
                 Clear();
                 Debug.LogError(Marker + "Could not extend native dialog; leaving vanilla UI. " + e);
             }
+        }
+
+        private static void SetHeight(GameObject element, float height)
+        {
+            var layout = element.GetComponent<LayoutElement>() ?? element.AddComponent<LayoutElement>();
+            layout.minHeight = height;
+            layout.preferredHeight = height;
+            layout.flexibleHeight = 0f;
+            var rect = element.transform as RectTransform;
+            if (rect != null) rect.SetSizeWithCurrentAnchors(RectTransform.Axis.Vertical, height);
         }
 
         private static void UpdateHeading()
@@ -243,7 +313,7 @@ namespace FrameworkExpansionNative
         {
             Debug.LogWarning(Marker + text);
             if (WindowManager.Instance != null)
-                WindowManager.Instance.ShowMessageBox(text, true, DialogType.Warning, w == null ? null : w.Window);
+                WindowManager.Instance.ShowMessageBox(text, true, DialogWindow.DialogType.Warning, w == null ? null : w.Window);
         }
 
         internal static bool EnterSaveGuard(out bool acquired)
@@ -279,7 +349,7 @@ namespace FrameworkExpansionNative
                 throw new InvalidOperationException("A selected feature is no longer eligible.");
             var teams = ((HashSet<string>)DevTeams.GetValue(w)).Where(GameSettings.HasTeam).Distinct().ToList();
             if (teams.Count == 0) throw new InvalidOperationException("Select at least one development team.");
-            if (w.Tools.Any(x => x.Value == null)) throw new InvalidOperationException("Required tools are missing.");
+            if (w.Tools != null && w.Tools.Any(x => x.Value == null)) throw new InvalidOperationException("Required tools are missing.");
             string server = w.SCM.Selected > 1 && w.SCM.GetSelected<ServerGroup>() != null
                 ? w.SCM.GetSelected<ServerGroup>().Name : null;
             var progress = additions.Select(x =>
@@ -325,8 +395,6 @@ namespace FrameworkExpansionNative
                 GameSettings.Instance.TeamDefaults["Update"] = new HashSet<string>(teams);
                 if (server != null) GameSettings.SavePrefServer("Update", server);
                 Debug.Log(Marker + "Created native update " + task.ID + " with " + additions.Length + " new features.");
-                w.Window.Close();
-                Clear();
             }
             catch
             {
@@ -337,6 +405,9 @@ namespace FrameworkExpansionNative
                 }
                 throw;
             }
+            // Registration is complete. An unrelated UI cleanup failure must not cancel real work.
+            try { w.Window.Close(); }
+            finally { Clear(); }
         }
     }
 
@@ -393,16 +464,16 @@ namespace FrameworkExpansionNative
         internal static bool Prefix(SoftwareUpdate __instance, out State __state)
         {
             __state = null;
-            if (!Integration.Active || __instance.TargetFramework == null || __instance.Features == null) return true;
-            var f = __instance.TargetFramework;
-            // Treat the explicit marker as well as missing records as expansion intent.
+            if (!Integration.Active) return true;
+            // Only mod-created, explicitly marked native tasks may change framework coverage.
             bool marked = (__instance.Name ?? "").StartsWith(Integration.Marker, StringComparison.Ordinal);
             if (!marked) return true;
+            var f = __instance.TargetFramework;
             var state = new State();
             __state = state;
             try
             {
-                if (!Integration.Owned(f) || __instance.Done || __instance.AutoDev || __instance.NetworkDeal != null
+                if (!Integration.Owned(f) || __instance.Features == null || __instance.Done || __instance.AutoDev || __instance.NetworkDeal != null
                     || !__instance.HasFinished || !__instance.HasFinishedCode || !__instance.HasFinishedArt)
                     throw new InvalidOperationException("Complete employee development before finishing this expansion.");
                 if (GameSettings.GameSpeed != 0f)
